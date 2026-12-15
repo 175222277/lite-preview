@@ -1,0 +1,62 @@
+<script setup lang="ts">
+import { ArrowLeft, Download, FileText, FileSpreadsheet } from 'lucide-vue-next'
+import { formatBytes, getRawFileUrl, type FileMeta } from '@/api/client'
+
+defineProps<{
+  meta: FileMeta
+  excelAsPdf?: boolean
+  showBack?: boolean
+}>()
+
+const emit = defineEmits<{
+  (e: 'back'): void
+  (e: 'toggle-excel-pdf'): void
+}>()
+</script>
+
+<template>
+  <header class="h-14 shrink-0 border-b border-slate-200 bg-white px-4 flex items-center justify-between gap-4 z-20">
+    <div class="flex items-center gap-3 min-w-0">
+      <button
+        v-if="showBack"
+        type="button"
+        class="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 px-2.5 py-1.5 text-sm text-slate-600 hover:bg-slate-50 cursor-pointer"
+        @click="emit('back')"
+      >
+        <ArrowLeft class="w-4 h-4" />
+        <span>返回</span>
+      </button>
+      <div class="min-w-0">
+        <h1 class="truncate text-sm font-semibold text-slate-900" :title="meta.filename">
+          {{ meta.filename }}
+        </h1>
+        <div class="flex items-center gap-2 text-xs text-slate-500">
+          <span>{{ formatBytes(meta.size) }}</span>
+          <span>·</span>
+          <span class="uppercase">{{ meta.mode }}</span>
+          <span class="hidden sm:inline">· {{ meta.mime }}</span>
+        </div>
+      </div>
+    </div>
+
+    <div class="flex items-center gap-2 shrink-0">
+      <button
+        v-if="meta.mode === 'excel' && meta.canConvertPdf"
+        type="button"
+        class="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100 cursor-pointer"
+        @click="emit('toggle-excel-pdf')"
+      >
+        <component :is="excelAsPdf ? FileSpreadsheet : FileText" class="w-4 h-4" />
+        <span>{{ excelAsPdf ? '切换原生表格视图' : '切换版式 PDF 视图' }}</span>
+      </button>
+
+      <a
+        :href="getRawFileUrl(meta.id, true)"
+        class="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-slate-800"
+      >
+        <Download class="w-4 h-4" />
+        <span>下载原文件</span>
+      </a>
+    </div>
+  </header>
+</template>

@@ -1,0 +1,57 @@
+{
+  "name": "lite-preview-web",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "NODE_OPTIONS=--max-old-space-size=4096 vite build",
+    "typecheck": "vue-tsc --noEmit",
+    "preview": "vite preview"
+  },
+  "dependencies": {
+    "@kenjiuno/msgreader": "^1.29.0",
+    "@mlightcad/cad-simple-viewer": "^1.8.8",
+    "@ofdrw/ofdrw-viewer-ui": "^0.3.2",
+    "@vue-office/excel": "^1.7.14",
+    "ag-psd": "^34.2.6",
+    "artplayer": "^5.4.0",
+    "bpmn-js": "^18.33.1",
+    "dompurify": "^3.5.1",
+    "foliate-js": "^1.0.1",
+    "heic-to": "^1.6.7",
+    "hls.js": "^1.7.5",
+    "lucide-vue-next": "^0.511.0",
+    "markdown-it": "^15.1.0",
+    "monaco-editor": "^0.58.0",
+    "mpegts.js": "^1.8.2",
+    "online-3d-viewer": "^0.18.0",
+    "pdfjs-dist": "^5.4.0",
+    "postal-mime": "^4.2.1",
+    "shiki": "^4.6.1",
+    "simple-mind-map": "^0.14.0-fix.3",
+    "utif2": "^4.1.0",
+    "viewerjs": "^1.15.2",
+    "vue": "^3.5.13",
+    "vue-demi": "^0.14.10",
+    "vue-router": "^4.5.0"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "^4.1.4",
+    "@types/dompurify": "^3.2.0",
+    "@types/markdown-it": "^14.1.2",
+    "@types/node": "^22.14.0",
+    "@vitejs/plugin-vue": "^5.2.3",
+    "tailwindcss": "^4.1.4",
+    "typescript": "^5.8.2",
+    "vite": "^6.2.6",
+    "vue-tsc": "^2.2.8"
+  },
+  "pnpm": {
+    "onlyBuiltDependencies": [
+      "@vue-office/excel",
+      "esbuild",
+      "vue-demi"
+    ]
+  }
+}

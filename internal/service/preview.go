@@ -1,0 +1,330 @@
+package service
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"mime"
+	"net/http"
+	"os"
+	"path"
+	"strings"
+	"time"
+
+	"golang.org/x/sync/singleflight"
+
+	"lite-preview/internal/archive"
+	"lite-preview/internal/cache"
+	"lite-preview/internal/config"
+	"lite-preview/internal/detector"
+	"lite-preview/internal/gotenberg"
+	"lite-preview/internal/model"
+	"lite-preview/internal/security"
+)
+
+var (
+	ErrURLFetchDisabled = errors.New("remote URL fetch is disabled")
+	ErrNotConvertible   = errors.New("file format does not support PDF conversion")
+)
+
+// ConvertRequest carries optional conversion parameters for Office/Visio/PSD -> PDF.
+type ConvertRequest struct {
+	SinglePage bool
+	Password   string
+	Watermark  string
+}
+
+// PreviewService orchestrates ingestion, detection, caching, singleflight conversion, and archives.
+type PreviewService struct {
+	cfg        *config.Config
+	store      *cache.Store
+	detector   *detector.Detector
+	gotenberg  *gotenberg.Client
+	archiveVFS *archive.VFS
+	safeHTTP   *http.Client
+
+	convertGroup singleflight.Group
+	convertSem   chan struct{}
+}
+
+// NewPreviewService constructs the core preview orchestration service.
+func NewPreviewService(
+	cfg *config.Config,
+	store *cache.Store,
+	det *detector.Detector,
+	got *gotenberg.Client,
+	vfs *archive.VFS,
+) *PreviewService {
+	conc := cfg.ConvertConcurrency
+	if conc <= 0 {
+		conc = 2
+	}
+	return &PreviewService{
+		cfg:        cfg,
+		store:      store,
+		detector:   det,
+		gotenberg:  got,
+		archiveVFS: vfs,
+		safeHTTP:   security.NewSafeHTTPClient(cfg.GotenbergTimeout, cfg.URLAllowHosts),
+		convertSem: make(chan struct{}, conc),
+	}
+}
+
+// IngestReader streams an uploaded file to disk, detects its real type, and persists metadata.
+func (s *PreviewService) IngestReader(
+	ctx context.Context,
+	r io.Reader,
+	filename string,
+	watermark string,
+) (*model.FileMeta, error) {
+	safeName := security.SanitizeFilename(filename)
+	shaHex, size, err := s.store.SaveRawFromReader(r, s.cfg.MaxUploadBytes())
+	if err != nil {
+		return nil, err
+	}
+
+	rawPath := s.store.RawPath(shaHex)
+	detRes := s.detector.DetectFile(rawPath, safeName)
+
+	wm := strings.TrimSpace(watermark)
+	if wm == "" {
+		wm = s.cfg.DefaultWatermark
+	}
+
+	now := time.Now().UTC()
+	meta := &model.FileMeta{
+		ID:            cache.GenerateID(),
+		SHA256:        shaHex,
+		Filename:      safeName,
+		Size:          size,
+		MIME:          detRes.MIME,
+		Mode:          detRes.Mode,
+		CanConvertPDF: detRes.CanConvertPDF,
+		Watermark:     wm,
+		Status:        "ready",
+		CreatedAt:     now,
+		ExpiresAt:     now.Add(s.cfg.CacheTTL),
+	}
+
+	if err := s.store.SaveMeta(meta); err != nil {
+		return nil, err
+	}
+	return meta, nil
+}
+
+// IngestURL downloads a remote file using the SSRF-hardened HTTP client and caches it.
+func (s *PreviewService) IngestURL(ctx context.Context, rawURL, watermark string) (*model.FileMeta, error) {
+	if !s.cfg.EnableURLFetch {
+		return nil, ErrURLFetchDisabled
+	}
+	u, err := security.ValidateURL(rawURL, s.cfg.URLAllowHosts)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("User-Agent", "LitePreview/1.0")
+
+	resp, err := s.safeHTTP.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("fetch remote file: %w", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("remote server returned HTTP %d", resp.StatusCode)
+	}
+
+	filename := extractFilenameFromResponse(resp, u.Path)
+	return s.IngestReader(ctx, resp.Body, filename, watermark)
+}
+
+// GetMeta retrieves cached file metadata by ID.
+func (s *PreviewService) GetMeta(id string) (*model.FileMeta, error) {
+	return s.store.GetMeta(id)
+}
+
+// OpenRaw opens the raw cached file and updates its LRU timestamp.
+func (s *PreviewService) OpenRaw(id string) (*os.File, *model.FileMeta, error) {
+	meta, err := s.store.GetMeta(id)
+	if err != nil {
+		return nil, nil, err
+	}
+	rawPath := s.store.RawPath(meta.SHA256)
+	f, err := os.Open(rawPath)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, nil, cache.ErrNotFound
+		}
+		return nil, nil, err
+	}
+	s.store.Touch(rawPath)
+	return f, meta, nil
+}
+
+// GetOrConvertPDF returns the path to a cached converted PDF, converting on demand via
+// singleflight + bounded semaphore + Gotenberg 9 streaming client.
+func (s *PreviewService) GetOrConvertPDF(
+	ctx context.Context,
+	id string,
+	req ConvertRequest,
+) (string, *model.FileMeta, error) {
+	meta, err := s.store.GetMeta(id)
+	if err != nil {
+		return "", nil, err
+	}
+	if !meta.CanConvertPDF && meta.Mode != model.ModeOfficePDF && meta.Mode != model.ModeExcel && meta.Mode != model.ModePSD {
+		return "", nil, ErrNotConvertible
+	}
+
+	wm := strings.TrimSpace(req.Watermark)
+	if wm == "" {
+		wm = meta.Watermark
+	}
+
+	optsHash := computeOptsHash(req.SinglePage, req.Password, wm)
+	cacheKey := meta.SHA256 + "_" + optsHash
+	convertedPath := s.store.ConvertedPath(cacheKey)
+
+	// Fast path: already converted and cached on disk.
+	if _, err := os.Stat(convertedPath); err == nil {
+		s.store.Touch(convertedPath)
+		return convertedPath, meta, nil
+	}
+
+	// Singleflight dedup across concurrent requests for the same content+options.
+	v, err, _ := s.convertGroup.Do(cacheKey, func() (any, error) {
+		// Re-check inside singleflight in case another caller just finished.
+		if _, err := os.Stat(convertedPath); err == nil {
+			s.store.Touch(convertedPath)
+			return convertedPath, nil
+		}
+
+		// Acquire conversion semaphore respecting context cancellation.
+		select {
+		case s.convertSem <- struct{}{}:
+			defer func() { <-s.convertSem }()
+		case <-ctx.Done():
+			return "", ctx.Err()
+		}
+
+		rawPath := s.store.RawPath(meta.SHA256)
+		convertOnce := func() (string, error) {
+			rawFile, err := os.Open(rawPath)
+			if err != nil {
+				if errors.Is(err, os.ErrNotExist) {
+					return "", cache.ErrNotFound
+				}
+				return "", err
+			}
+			defer rawFile.Close()
+
+			var outPath string
+			err = s.gotenberg.ConvertToPDF(ctx, rawFile, gotenberg.ConvertOptions{
+				Filename:   meta.Filename,
+				SinglePage: req.SinglePage,
+				Password:   req.Password,
+				Watermark:  wm,
+			}, func(pdfStream io.Reader) error {
+				var writeErr error
+				outPath, writeErr = s.store.WriteConvertedFromReader(cacheKey, pdfStream)
+				return writeErr
+			})
+			return outPath, err
+		}
+
+		outPath, err := convertOnce()
+		if err != nil {
+			// NEVER retry 422 (LIBREOFFICE_MAX_MEMORY kill) or 400/password errors.
+			if errors.Is(err, gotenberg.ErrTooManyRequests) {
+				select {
+				case <-time.After(800 * time.Millisecond):
+					return convertOnce()
+				case <-ctx.Done():
+					return "", ctx.Err()
+				}
+			}
+			return "", err
+		}
+		return outPath, nil
+	})
+	if err != nil {
+		return "", meta, err
+	}
+	return v.(string), meta, nil
+}
+
+// GetArchiveTree returns the virtual directory tree of a cached archive without extracting it.
+func (s *PreviewService) GetArchiveTree(ctx context.Context, id string) ([]*model.ArchiveNode, error) {
+	meta, err := s.store.GetMeta(id)
+	if err != nil {
+		return nil, err
+	}
+	rawPath := s.store.RawPath(meta.SHA256)
+	if _, err := os.Stat(rawPath); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, cache.ErrNotFound
+		}
+		return nil, err
+	}
+	s.store.Touch(rawPath)
+	return s.archiveVFS.BuildTree(ctx, rawPath)
+}
+
+// ExtractArchiveEntry streams a single archive entry into the cache and returns its preview metadata.
+func (s *PreviewService) ExtractArchiveEntry(ctx context.Context, id, entryPath string) (*model.FileMeta, error) {
+	parentMeta, err := s.store.GetMeta(id)
+	if err != nil {
+		return nil, err
+	}
+	rawPath := s.store.RawPath(parentMeta.SHA256)
+	if _, err := os.Stat(rawPath); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, cache.ErrNotFound
+		}
+		return nil, err
+	}
+
+	var childMeta *model.FileMeta
+	err = s.archiveVFS.StreamEntry(ctx, rawPath, entryPath, func(filename string, r io.Reader) error {
+		var ingestErr error
+		childMeta, ingestErr = s.IngestReader(ctx, r, filename, parentMeta.Watermark)
+		return ingestErr
+	})
+	if err != nil {
+		return nil, err
+	}
+	return childMeta, nil
+}
+
+// CheckGotenbergHealth verifies the internal Gotenberg process is reachable.
+func (s *PreviewService) CheckGotenbergHealth(ctx context.Context) error {
+	return s.gotenberg.Health(ctx)
+}
+
+func computeOptsHash(singlePage bool, password, watermark string) string {
+	h := sha256.New()
+	_, _ = fmt.Fprintf(h, "sp=%t|pw=%s|wm=%s", singlePage, password, watermark)
+	return hex.EncodeToString(h.Sum(nil))[:16]
+}
+
+func extractFilenameFromResponse(resp *http.Response, urlPath string) string {
+	if cd := resp.Header.Get("Content-Disposition"); cd != "" {
+		if _, params, err := mime.ParseMediaType(cd); err == nil {
+			if fn := params["filename"]; fn != "" {
+				return security.SanitizeFilename(fn)
+			}
+		}
+	}
+	base := path.Base(urlPath)
+	if base != "" && base != "/" && base != "." {
+		return security.SanitizeFilename(base)
+	}
+	return "remote_file"
+}
