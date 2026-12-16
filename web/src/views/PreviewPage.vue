@@ -22,6 +22,13 @@ const excelAsPdf = ref(false)
 const docxAsPdf = ref(false)
 const forcePdfFallback = ref(false)
 
+const useSinglePageExcelPdf = computed(() => {
+  if (!meta.value || meta.value.mode !== 'excel' || !excelAsPdf.value) return false
+  const isCsv = meta.value.filename.toLowerCase().endsWith('.csv') || meta.value.mime === 'text/csv'
+  // Avoid LibreOffice singlePage=true hang/OOM on large spreadsheets or multi-thousand-row CSVs
+  return isCsv ? meta.value.size <= 100 * 1024 : meta.value.size <= 512 * 1024
+})
+
 const activeRenderer = computed(() => {
   if (!meta.value) return null
   if (meta.value.mode === 'excel' && excelAsPdf.value) {
@@ -91,7 +98,7 @@ watch(effectiveId, loadMeta)
         <component
           :is="activeRenderer"
           :meta="meta"
-          :single-page="meta.mode === 'excel' && excelAsPdf"
+          :single-page="useSinglePageExcelPdf"
           :use-pdf-endpoint="meta.mode === 'office_pdf' || (meta.mode === 'excel' && excelAsPdf) || (meta.mode === 'docx' && (docxAsPdf || forcePdfFallback)) || (meta.mode === 'psd' && forcePdfFallback)"
           @fallback-pdf="forcePdfFallback = true"
         />
