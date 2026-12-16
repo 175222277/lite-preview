@@ -5,3 +5,4 @@ internal/api/dist/*
 *.log
 .DS_Store
 test-docs/
+.claude/
