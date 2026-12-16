@@ -4,4 +4,3 @@ internal/api/dist/*
 !internal/api/dist/.gitkeep
 *.log
 .DS_Store
-./test-docs
