@@ -108,9 +108,9 @@ environment:
   - name: LIBREOFFICE_IDLE_SHUTDOWN_TIMEOUT
     value: "10m"
   - name: LIBREOFFICE_MAX_MEMORY
-    value: "1024MB"
+    value: "1536MB"
   - name: LIBREOFFICE_DOWNSCALE_IMAGES_TO
-    value: "1600"
+    value: "1280"
 
 # 额外的 ConfigMap/Secret 环境变量来源；environment 中的同名变量优先。
 envFrom: []

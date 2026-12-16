@@ -201,6 +201,11 @@ func (s *Store) MetaPath(id string) string {
 	return filepath.Join(s.metaDir, id+".json")
 }
 
+// TmpDir returns the cache temporary directory for transient conversion files.
+func (s *Store) TmpDir() string {
+	return s.tmpDir
+}
+
 // Touch updates the access/modification time of a cached file for LRU tracking.
 func (s *Store) Touch(p string) {
 	now := time.Now()

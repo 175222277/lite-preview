@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"mime"
 	"net/http"
 	"os"
@@ -215,23 +216,23 @@ func (s *PreviewService) GetOrConvertPDF(
 		}
 
 		rawPath := s.store.RawPath(meta.SHA256)
-		convertOnce := func() (string, error) {
-			rawFile, err := os.Open(rawPath)
+		// Strip embedded audio/video and flatten large animated GIFs into a temporary copy
+		// so LibreOffice does not OOM decoding multi-frame GIFs or unused MP4 payloads.
+		srcPath, cleanupSlim, _ := gotenberg.SlimOOXMLForPreview(rawPath, meta.Filename, s.store.TmpDir(), 1280)
+		defer cleanupSlim()
+
+		convertWith := func(opts gotenberg.ConvertOptions) (string, error) {
+			f, err := os.Open(srcPath)
 			if err != nil {
 				if errors.Is(err, os.ErrNotExist) {
 					return "", cache.ErrNotFound
 				}
 				return "", err
 			}
-			defer rawFile.Close()
+			defer f.Close()
 
 			var outPath string
-			err = s.gotenberg.ConvertToPDF(ctx, rawFile, gotenberg.ConvertOptions{
-				Filename:   meta.Filename,
-				SinglePage: req.SinglePage,
-				Password:   req.Password,
-				Watermark:  wm,
-			}, func(pdfStream io.Reader) error {
+			err = s.gotenberg.ConvertToPDF(ctx, f, opts, func(pdfStream io.Reader) error {
 				var writeErr error
 				outPath, writeErr = s.store.WriteConvertedFromReader(cacheKey, pdfStream)
 				return writeErr
@@ -239,13 +240,40 @@ func (s *PreviewService) GetOrConvertPDF(
 			return outPath, err
 		}
 
-		outPath, err := convertOnce()
+		baseOpts := gotenberg.ConvertOptions{
+			Filename:   meta.Filename,
+			SinglePage: req.SinglePage,
+			Password:   req.Password,
+			Watermark:  wm,
+		}
+		if meta.Size > 30*1024*1024 {
+			baseOpts.DownscaleImagesTo = 1280
+		}
+
+		outPath, err := convertWith(baseOpts)
 		if err != nil {
-			// NEVER retry 422 (LIBREOFFICE_MAX_MEMORY kill) or 400/password errors.
 			if errors.Is(err, gotenberg.ErrTooManyRequests) {
 				select {
 				case <-time.After(800 * time.Millisecond):
-					return convertOnce()
+					return convertWith(baseOpts)
+				case <-ctx.Done():
+					return "", ctx.Err()
+				}
+			}
+			// On 422 (LIBREOFFICE_MAX_MEMORY kill), NEVER retry with identical params.
+			// Retry ONCE with an aggressive low-memory downscale profile (800px / 75 DPI / Q65).
+			if errors.Is(err, gotenberg.ErrMemoryLimitExceed) {
+				slog.Warn("libreoffice hit memory limit, retrying once with low-memory profile",
+					"filename", meta.Filename,
+					"size", meta.Size,
+				)
+				lowMemOpts := baseOpts
+				lowMemOpts.DownscaleImagesTo = 800
+				lowMemOpts.MaxImageResolution = 75
+				lowMemOpts.ImageQuality = 65
+				select {
+				case <-time.After(500 * time.Millisecond):
+					return convertWith(lowMemOpts)
 				case <-ctx.Done():
 					return "", ctx.Err()
 				}

@@ -14,7 +14,7 @@ import (
 
 func TestConvertToPDFStreamingAndErrorMapping(t *testing.T) {
 	var gotSinglePage, gotPassword, gotStages, gotFilename string
-	var gotBookmarks, gotLossless, gotQuality, gotReduceRes, gotMaxRes, gotUpdateIdx string
+	var gotBookmarks, gotLossless, gotQuality, gotReduceRes, gotMaxRes, gotUpdateIdx, gotDownscale string
 	statusToReturn := http.StatusOK
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -39,6 +39,7 @@ func TestConvertToPDFStreamingAndErrorMapping(t *testing.T) {
 		gotReduceRes = r.FormValue("nativeReduceImageResolution")
 		gotMaxRes = r.FormValue("nativeMaxImageResolution")
 		gotUpdateIdx = r.FormValue("updateIndexes")
+		gotDownscale = r.FormValue("downscaleImagesTo")
 		_, hdr, err := r.FormFile("files")
 		if err == nil && hdr != nil {
 			gotFilename = hdr.Filename
@@ -79,9 +80,27 @@ func TestConvertToPDFStreamingAndErrorMapping(t *testing.T) {
 	if gotSinglePage != "true" || gotPassword != "secret" || gotFilename != "report.docx" || !strings.Contains(gotStages, "stamp-text") {
 		t.Fatalf("unexpected multipart fields: singlePage=%q password=%q filename=%q stages=%q", gotSinglePage, gotPassword, gotFilename, gotStages)
 	}
-	if gotBookmarks != "true" || gotLossless != "false" || gotQuality != "80" || gotReduceRes != "true" || gotMaxRes != "150" || gotUpdateIdx != "false" {
-		t.Fatalf("unexpected preview optimization fields: bookmarks=%q lossless=%q quality=%q reduceRes=%q maxRes=%q updateIdx=%q",
-			gotBookmarks, gotLossless, gotQuality, gotReduceRes, gotMaxRes, gotUpdateIdx)
+	if gotBookmarks != "true" || gotLossless != "false" || gotQuality != "80" || gotReduceRes != "true" || gotMaxRes != "150" || gotUpdateIdx != "false" || gotDownscale != "" {
+		t.Fatalf("unexpected preview optimization fields: bookmarks=%q lossless=%q quality=%q reduceRes=%q maxRes=%q updateIdx=%q downscale=%q",
+			gotBookmarks, gotLossless, gotQuality, gotReduceRes, gotMaxRes, gotUpdateIdx, gotDownscale)
+	}
+
+	// Verify custom low-memory downscale options are forwarded
+	out.Reset()
+	err = client.ConvertToPDF(context.Background(), strings.NewReader("heavy pptx"), ConvertOptions{
+		Filename:           "deck.pptx",
+		DownscaleImagesTo:  800,
+		MaxImageResolution: 75,
+		ImageQuality:       65,
+	}, func(r io.Reader) error {
+		_, err := io.Copy(&out, r)
+		return err
+	})
+	if err != nil {
+		t.Fatalf("ConvertToPDF low-memory failed: %v", err)
+	}
+	if gotDownscale != "800" || gotMaxRes != "75" || gotQuality != "65" {
+		t.Fatalf("unexpected low-memory fields: downscale=%q maxRes=%q quality=%q", gotDownscale, gotMaxRes, gotQuality)
 	}
 
 	// Verify 422 maps to ErrMemoryLimitExceed

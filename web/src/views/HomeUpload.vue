@@ -2,6 +2,7 @@
 import { onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { UploadCloud, FileText, ShieldCheck, Layers } from 'lucide-vue-next'
+import ApiDocsSection from '@/components/ApiDocsSection.vue'
 import { fetchPublicConfig, formatBytes, uploadFile, type PublicConfig, type UploadProgress } from '@/api/client'
 
 const router = useRouter()
@@ -40,7 +41,11 @@ async function handleFiles(files: FileList | null) {
         uploadProgress.value = p
       },
     })
-    await router.push(`/view/${meta.id}`)
+    const targetUrl = router.resolve(`/view/${meta.id}`).href
+    const opened = window.open(targetUrl, '_blank', 'noopener,noreferrer')
+    if (!opened) {
+      await router.push(`/view/${meta.id}`)
+    }
   } catch (err: any) {
     errorMsg.value = err?.message || '上传失败'
   } finally {
@@ -57,8 +62,8 @@ function onDrop(e: DragEvent) {
 </script>
 
 <template>
-  <div class="min-h-screen bg-slate-50 flex flex-col items-center justify-center px-4 py-12">
-    <div class="w-full max-w-2xl">
+  <div class="min-h-screen bg-slate-50 flex flex-col items-center px-4 py-12">
+    <div class="w-full max-w-3xl space-y-6">
       <div class="text-center mb-8">
         <div class="inline-flex items-center gap-2 rounded-full bg-slate-900 px-3 py-1 text-xs font-medium text-white mb-3">
           <span>LitePreview v1</span>
@@ -151,6 +156,8 @@ function onDrop(e: DragEvent) {
           </div>
         </div>
       </div>
+
+      <ApiDocsSection :max-upload-size-mb="config.maxUploadSizeMb" />
     </div>
   </div>
 </template>

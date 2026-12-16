@@ -71,8 +71,7 @@ watch(effectiveId, loadMeta)
       :meta="meta"
       :excel-as-pdf="excelAsPdf"
       :docx-as-pdf="docxAsPdf || forcePdfFallback"
-      :show-back="true"
-      @back="router.push('/')"
+      :show-back="false"
       @toggle-excel-pdf="excelAsPdf = !excelAsPdf"
       @toggle-docx-pdf="docxAsPdf = !(docxAsPdf || forcePdfFallback); forcePdfFallback = false"
     />

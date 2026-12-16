@@ -8,6 +8,7 @@ import (
 	"io"
 	"mime/multipart"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -23,10 +24,13 @@ var (
 
 // ConvertOptions controls Gotenberg 9 LibreOffice conversion behavior.
 type ConvertOptions struct {
-	Filename   string
-	SinglePage bool
-	Password   string
-	Watermark  string
+	Filename           string
+	SinglePage         bool
+	Password           string
+	Watermark          string
+	DownscaleImagesTo  int // 0 = Gotenberg env default; >0 = send downscaleImagesTo
+	MaxImageResolution int // 0 = default 150; valid Gotenberg values: 75, 150, 300, 600, 1200
+	ImageQuality       int // 0 = default 80 (1-100)
 }
 
 // Client is a lightweight streaming HTTP client tailored for Gotenberg 9.
@@ -90,19 +94,33 @@ func (c *Client) ConvertToPDF(
 
 		// Gotenberg 9 LibreOffice export optimizations for fast online preview:
 		// - nativeBookmarks: preserve Word/PPT headings as PDF outline bookmarks
-		// - nativeLosslessImageCompression=false + nativeQuality=80 + 150 DPI:
+		// - nativeLosslessImageCompression=false + nativeQuality + nativeMaxImageResolution:
 		//   dramatically speeds up image-heavy docs and shrinks PDF payload 3-5x
 		// - updateIndexes=false: avoid slow TOC/index recomputation during export
+		quality := opts.ImageQuality
+		if quality <= 0 || quality > 100 {
+			quality = 80
+		}
+		maxRes := opts.MaxImageResolution
+		if maxRes <= 0 {
+			maxRes = 150
+		}
 		previewFields := [][2]string{
 			{"nativeBookmarks", "true"},
 			{"nativeLosslessImageCompression", "false"},
-			{"nativeQuality", "80"},
+			{"nativeQuality", strconv.Itoa(quality)},
 			{"nativeReduceImageResolution", "true"},
-			{"nativeMaxImageResolution", "150"},
+			{"nativeMaxImageResolution", strconv.Itoa(maxRes)},
 			{"updateIndexes", "false"},
 		}
 		for _, kv := range previewFields {
 			if writeErr = mw.WriteField(kv[0], kv[1]); writeErr != nil {
+				return
+			}
+		}
+
+		if opts.DownscaleImagesTo > 0 {
+			if writeErr = mw.WriteField("downscaleImagesTo", strconv.Itoa(opts.DownscaleImagesTo)); writeErr != nil {
 				return
 			}
 		}
