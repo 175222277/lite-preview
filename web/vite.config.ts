@@ -28,6 +28,7 @@ export default defineConfig({
         manualChunks(id) {
           if (!id.includes('node_modules')) return
           if (id.includes('pdfjs-dist')) return 'chunk-pdf'
+          if (id.includes('docx-preview') || id.includes('jszip')) return 'chunk-docx'
           if (id.includes('@vue-office/excel') || id.includes('exceljs')) return 'chunk-excel'
           if (id.includes('monaco-editor')) return 'chunk-monaco'
           if (id.includes('shiki')) return 'chunk-shiki'

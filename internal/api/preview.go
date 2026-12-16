@@ -59,6 +59,9 @@ func (h *Handler) handleServeRaw(c *gin.Context) {
 	} else {
 		c.Header("Content-Disposition", security.ContentDispositionInline(meta.Filename))
 	}
+	c.Header("Accept-Ranges", "bytes")
+	c.Header("Cache-Control", "private, max-age=86400, immutable")
+	c.Header("X-Accel-Buffering", "no")
 	c.Header("ETag", `"`+meta.SHA256+`"`)
 
 	http.ServeContent(c.Writer, c.Request, meta.Filename, info.ModTime(), f)
@@ -98,6 +101,10 @@ func (h *Handler) handleServePDF(c *gin.Context) {
 	pdfName := strings.TrimSuffix(meta.Filename, filepath.Ext(meta.Filename)) + ".pdf"
 	c.Header("Content-Type", "application/pdf")
 	c.Header("Content-Disposition", security.ContentDispositionInline(pdfName))
+	c.Header("Accept-Ranges", "bytes")
+	c.Header("Cache-Control", "private, max-age=86400, immutable")
+	c.Header("X-Accel-Buffering", "no")
+	c.Header("ETag", `"`+filepath.Base(pdfPath)+`"`)
 
 	http.ServeContent(c.Writer, c.Request, pdfName, info.ModTime(), f)
 }

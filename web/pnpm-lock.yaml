@@ -29,6 +29,9 @@ importers:
       bpmn-js:
         specifier: ^18.33.1
         version: 18.33.1
+      docx-preview:
+        specifier: ^0.4.1
+        version: 0.4.1
       dompurify:
         specifier: ^3.5.1
         version: 3.5.1
@@ -41,6 +44,9 @@ importers:
       hls.js:
         specifier: ^1.7.5
         version: 1.7.5
+      jszip:
+        specifier: ^3.10.2
+        version: 3.10.2
       lucide-vue-next:
         specifier: ^0.511.0
         version: 0.511.0(vue@3.5.47(typescript@5.9.3))
@@ -1026,6 +1032,9 @@ packages:
   diff@5.2.2:
     resolution: {integrity: sha512-vtcDfH3TOjP8UekytvnHH1o1P4FcUdt4eQ1Y+Abap1tk/OB2MWQvcwS2ClCd1zuIhc3JKOx6p3kod8Vfys3E+A==}
     engines: {node: '>=0.3.1'}
+
+  docx-preview@0.4.1:
+    resolution: {integrity: sha512-Dv4g+LeE0swHpPvNC0lAT0YsR5Zq5pAxw7d3vHQ8EChBLgIrqqe9VPL5nVt2HBJap8bEZbXUI0TJob7kBeNU9w==}
 
   domify@3.0.0:
     resolution: {integrity: sha512-bs2yO68JDFOm6rKv8f0EnrM2cENduhRkpqOtt/s5l5JBA/eqGBZCzLPmdYoHtJ6utgLGgcBajFsEQbl12pT0lQ==}
@@ -2672,6 +2681,10 @@ snapshots:
   didi@12.0.0: {}
 
   diff@5.2.2: {}
+
+  docx-preview@0.4.1:
+    dependencies:
+      jszip: 3.10.2
 
   domify@3.0.0: {}
 

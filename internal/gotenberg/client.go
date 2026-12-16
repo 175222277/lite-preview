@@ -88,6 +88,25 @@ func (c *Client) ConvertToPDF(
 			_ = pw.CloseWithError(writeErr)
 		}()
 
+		// Gotenberg 9 LibreOffice export optimizations for fast online preview:
+		// - nativeBookmarks: preserve Word/PPT headings as PDF outline bookmarks
+		// - nativeLosslessImageCompression=false + nativeQuality=80 + 150 DPI:
+		//   dramatically speeds up image-heavy docs and shrinks PDF payload 3-5x
+		// - updateIndexes=false: avoid slow TOC/index recomputation during export
+		previewFields := [][2]string{
+			{"nativeBookmarks", "true"},
+			{"nativeLosslessImageCompression", "false"},
+			{"nativeQuality", "80"},
+			{"nativeReduceImageResolution", "true"},
+			{"nativeMaxImageResolution", "150"},
+			{"updateIndexes", "false"},
+		}
+		for _, kv := range previewFields {
+			if writeErr = mw.WriteField(kv[0], kv[1]); writeErr != nil {
+				return
+			}
+		}
+
 		if opts.SinglePage {
 			if writeErr = mw.WriteField("singlePage", "true"); writeErr != nil {
 				return

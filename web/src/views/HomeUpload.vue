@@ -2,12 +2,13 @@
 import { onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { UploadCloud, FileText, ShieldCheck, Layers } from 'lucide-vue-next'
-import { fetchPublicConfig, uploadFile, type PublicConfig } from '@/api/client'
+import { fetchPublicConfig, formatBytes, uploadFile, type PublicConfig, type UploadProgress } from '@/api/client'
 
 const router = useRouter()
-const config = ref<PublicConfig>({ enableUploadUi: true, maxUploadSizeMb: 50, enableDwgPlugin: false })
+const config = ref<PublicConfig>({ enableUploadUi: true, maxUploadSizeMb: 300, enableDwgPlugin: false })
 const dragging = ref(false)
 const uploading = ref(false)
+const uploadProgress = ref<UploadProgress | null>(null)
 const errorMsg = ref('')
 const watermark = ref('')
 const apiKey = ref('')
@@ -21,17 +22,30 @@ async function handleFiles(files: FileList | null) {
   if (!files || files.length === 0) return
   const file = files[0]
   errorMsg.value = ''
+
+  const maxBytes = config.value.maxUploadSizeMb * 1024 * 1024
+  if (maxBytes > 0 && file.size > maxBytes) {
+    errorMsg.value = `文件「${file.name}」大小 (${formatBytes(file.size)}) 超过当前上传上限 ${config.value.maxUploadSizeMb} MB`
+    if (fileInput.value) fileInput.value.value = ''
+    return
+  }
+
   uploading.value = true
+  uploadProgress.value = { percent: 0, loaded: 0, total: file.size }
   try {
     const meta = await uploadFile(file, {
       watermark: watermark.value.trim() || undefined,
       apiKey: apiKey.value.trim() || undefined,
+      onProgress: (p) => {
+        uploadProgress.value = p
+      },
     })
     await router.push(`/view/${meta.id}`)
   } catch (err: any) {
     errorMsg.value = err?.message || '上传失败'
   } finally {
     uploading.value = false
+    uploadProgress.value = null
     if (fileInput.value) fileInput.value.value = ''
   }
 }
@@ -76,8 +90,22 @@ function onDrop(e: DragEvent) {
           />
           <UploadCloud class="mx-auto h-10 w-10 text-slate-400" />
           <p class="mt-3 text-sm font-medium text-slate-800">
-            {{ uploading ? '正在上传并识别文件类型...' : '拖拽文件到此处，或点击选择文件' }}
+            <template v-if="uploading && uploadProgress">
+              {{ uploadProgress.percent >= 100 ? '上传完成，正在识别文件类型...' : `正在上传 ${uploadProgress.percent}% · ${formatBytes(uploadProgress.loaded)} / ${formatBytes(uploadProgress.total)}` }}
+            </template>
+            <template v-else-if="uploading">
+              正在上传并识别文件类型...
+            </template>
+            <template v-else>
+              拖拽文件到此处，或点击选择文件
+            </template>
           </p>
+          <div v-if="uploading && uploadProgress" class="mt-3 mx-auto max-w-xs h-1.5 bg-slate-200 rounded-full overflow-hidden">
+            <div
+              class="h-full bg-slate-900 transition-all duration-150"
+              :style="{ width: `${uploadProgress.percent}%` }"
+            />
+          </div>
           <p class="mt-1 text-xs text-slate-500">
             单文件上限 {{ config.maxUploadSizeMb }} MB · 支持 Office / PDF / 表格 / 图片 / 音视频 / 代码 / 压缩包 / OFD / 邮件 / EPUB / 3D / DXF / XMind / BPMN
           </p>

@@ -19,11 +19,15 @@ const meta = ref<FileMeta | null>(null)
 const loading = ref(true)
 const errorMsg = ref('')
 const excelAsPdf = ref(false)
+const docxAsPdf = ref(false)
 const forcePdfFallback = ref(false)
 
 const activeRenderer = computed(() => {
   if (!meta.value) return null
   if (meta.value.mode === 'excel' && excelAsPdf.value) {
+    return resolveRenderer('office_pdf')
+  }
+  if (meta.value.mode === 'docx' && (docxAsPdf.value || forcePdfFallback.value)) {
     return resolveRenderer('office_pdf')
   }
   if (meta.value.mode === 'psd' && forcePdfFallback.value) {
@@ -37,6 +41,7 @@ async function loadMeta() {
   loading.value = true
   errorMsg.value = ''
   excelAsPdf.value = false
+  docxAsPdf.value = false
   forcePdfFallback.value = false
   try {
     meta.value = await fetchFileMeta(effectiveId.value)
@@ -58,9 +63,11 @@ watch(effectiveId, loadMeta)
       v-if="meta && !embedded"
       :meta="meta"
       :excel-as-pdf="excelAsPdf"
+      :docx-as-pdf="docxAsPdf || forcePdfFallback"
       :show-back="true"
       @back="router.push('/')"
       @toggle-excel-pdf="excelAsPdf = !excelAsPdf"
+      @toggle-docx-pdf="docxAsPdf = !(docxAsPdf || forcePdfFallback); forcePdfFallback = false"
     />
 
     <main class="flex-1 min-h-0 relative overflow-hidden">
@@ -85,7 +92,7 @@ watch(effectiveId, loadMeta)
           :is="activeRenderer"
           :meta="meta"
           :single-page="meta.mode === 'excel' && excelAsPdf"
-          :use-pdf-endpoint="meta.mode === 'office_pdf' || (meta.mode === 'excel' && excelAsPdf) || (meta.mode === 'psd' && forcePdfFallback)"
+          :use-pdf-endpoint="meta.mode === 'office_pdf' || (meta.mode === 'excel' && excelAsPdf) || (meta.mode === 'docx' && (docxAsPdf || forcePdfFallback)) || (meta.mode === 'psd' && forcePdfFallback)"
           @fallback-pdf="forcePdfFallback = true"
         />
         <template #fallback>

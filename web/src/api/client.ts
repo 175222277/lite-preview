@@ -1,5 +1,6 @@
 export type PreviewMode =
   | 'pdf'
+  | 'docx'
   | 'office_pdf'
   | 'excel'
   | 'image'
@@ -76,14 +77,24 @@ export function getPdfFileUrl(
 export async function fetchPublicConfig(): Promise<PublicConfig> {
   const res = await fetch(apiUrl('/api/v1/config'))
   if (!res.ok) {
-    return { enableUploadUi: true, maxUploadSizeMb: 50, enableDwgPlugin: false }
+    return { enableUploadUi: true, maxUploadSizeMb: 300, enableDwgPlugin: false }
   }
   return res.json()
 }
 
+export interface UploadProgress {
+  percent: number
+  loaded: number
+  total: number
+}
+
 export async function uploadFile(
   file: File,
-  opts?: { watermark?: string; apiKey?: string }
+  opts?: {
+    watermark?: string
+    apiKey?: string
+    onProgress?: (progress: UploadProgress) => void
+  }
 ): Promise<FileMeta> {
   const form = new FormData()
   if (opts?.watermark) {
@@ -91,21 +102,43 @@ export async function uploadFile(
   }
   form.append('file', file)
 
-  const headers: Record<string, string> = {}
-  if (opts?.apiKey) {
-    headers['X-API-Key'] = opts.apiKey
-  }
+  return new Promise<FileMeta>((resolve, reject) => {
+    const xhr = new XMLHttpRequest()
+    xhr.open('POST', apiUrl('/api/v1/upload'))
+    if (opts?.apiKey) {
+      xhr.setRequestHeader('X-API-Key', opts.apiKey)
+    }
 
-  const res = await fetch(apiUrl('/api/v1/upload'), {
-    method: 'POST',
-    headers,
-    body: form,
+    if (opts?.onProgress) {
+      xhr.upload.onprogress = (ev) => {
+        if (ev.lengthComputable && ev.total > 0) {
+          opts.onProgress?.({
+            percent: Math.min(100, Math.round((ev.loaded / ev.total) * 100)),
+            loaded: ev.loaded,
+            total: ev.total,
+          })
+        }
+      }
+    }
+
+    xhr.onerror = () => reject(new Error('网络错误，上传中断'))
+    xhr.onabort = () => reject(new Error('上传已取消'))
+    xhr.onload = () => {
+      let data: any = {}
+      try {
+        data = JSON.parse(xhr.responseText || '{}')
+      } catch {}
+      if (xhr.status >= 200 && xhr.status < 300) {
+        resolve(data as FileMeta)
+      } else if (xhr.status === 413) {
+        reject(new Error(data.error || '文件体积超出服务端上传上限 (HTTP 413)'))
+      } else {
+        reject(new Error(data.error || `上传失败 (HTTP ${xhr.status})`))
+      }
+    }
+
+    xhr.send(form)
   })
-  const data = await res.json().catch(() => ({}))
-  if (!res.ok) {
-    throw new Error(data.error || `上传失败 (HTTP ${res.status})`)
-  }
-  return data as FileMeta
 }
 
 export async function fetchFileMeta(id: string): Promise<FileMeta> {

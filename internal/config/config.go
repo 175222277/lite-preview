@@ -33,7 +33,7 @@ type Config struct {
 
 // Load reads configuration from environment variables with low-memory defaults.
 func Load() *Config {
-	timeout := getEnvDuration("GOTENBERG_TIMEOUT", getEnvDuration("API_TIMEOUT", 60*time.Second))
+	timeout := getEnvDuration("GOTENBERG_TIMEOUT", getEnvDuration("API_TIMEOUT", 180*time.Second))
 	return &Config{
 		Port:                 getEnv("PREVIEW_PORT", "8080"),
 		CtxPath:              normalizeCtxPath(getEnv("CTX_PATH", "")),
@@ -43,11 +43,11 @@ func Load() *Config {
 		CacheTTL:             getEnvDuration("CACHE_TTL", 24*time.Hour),
 		CacheMaxSizeMB:       getEnvInt64("CACHE_MAX_SIZE_MB", 2048),
 		CacheCleanupInterval: getEnvDuration("CACHE_CLEANUP_INTERVAL", 10*time.Minute),
-		MaxUploadSizeMB:      getEnvInt64("MAX_UPLOAD_SIZE_MB", 50),
+		MaxUploadSizeMB:      getEnvInt64("MAX_UPLOAD_SIZE_MB", 300),
 		ConvertConcurrency:   int(getEnvInt64("CONVERT_CONCURRENCY", 2)),
 		MaxArchiveEntries:    int(getEnvInt64("MAX_ARCHIVE_ENTRIES", 2000)),
-		MaxArchiveEntryMB:    getEnvInt64("MAX_ARCHIVE_ENTRY_SIZE_MB", 50),
-		MaxArchiveTotalMB:    getEnvInt64("MAX_ARCHIVE_TOTAL_SIZE_MB", 500),
+		MaxArchiveEntryMB:    getEnvInt64("MAX_ARCHIVE_ENTRY_SIZE_MB", 300),
+		MaxArchiveTotalMB:    getEnvInt64("MAX_ARCHIVE_TOTAL_SIZE_MB", 1024),
 		EnableURLFetch:       getEnvBool("ENABLE_URL_FETCH", false),
 		URLAllowHosts:        parseCSV(getEnv("URL_ALLOW_HOSTS", "")),
 		APISecret:            strings.TrimSpace(os.Getenv("API_SECRET")),
@@ -60,21 +60,21 @@ func Load() *Config {
 
 func (c *Config) MaxUploadBytes() int64 {
 	if c.MaxUploadSizeMB <= 0 {
-		return 50 * 1024 * 1024
+		return 300 * 1024 * 1024
 	}
 	return c.MaxUploadSizeMB * 1024 * 1024
 }
 
 func (c *Config) MaxArchiveEntryBytes() int64 {
 	if c.MaxArchiveEntryMB <= 0 {
-		return 50 * 1024 * 1024
+		return 300 * 1024 * 1024
 	}
 	return c.MaxArchiveEntryMB * 1024 * 1024
 }
 
 func (c *Config) MaxArchiveTotalBytes() int64 {
 	if c.MaxArchiveTotalMB <= 0 {
-		return 500 * 1024 * 1024
+		return 1024 * 1024 * 1024
 	}
 	return c.MaxArchiveTotalMB * 1024 * 1024
 }

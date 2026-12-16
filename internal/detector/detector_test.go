@@ -78,7 +78,16 @@ func TestDetectorZipSubtypesAndSecurity(t *testing.T) {
 		t.Fatalf("expected DWG ModeCAD when plugin enabled, got %s", res.Mode)
 	}
 
-	// 6. Markdown & Code & DXF
+	// 6. Real ZIP-based DOCX -> ModeDocx (fast native preview) with CanConvertPDF=true
+	docxPath := createTestZip(t, dir, "report.docx", map[string]string{
+		"[Content_Types].xml": `<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"></Types>`,
+		"word/document.xml":   `<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"/>`,
+	})
+	if res := det.DetectFile(docxPath, "report.docx"); res.Mode != model.ModeDocx || !res.CanConvertPDF {
+		t.Fatalf("expected ModeDocx with CanConvertPDF=true, got mode=%s canConvert=%v mime=%s", res.Mode, res.CanConvertPDF, res.MIME)
+	}
+
+	// 7. Markdown & Code & DXF
 	if res := det.DetectBytes([]byte("# Title\nHello"), "README.md"); res.Mode != model.ModeMarkdown {
 		t.Fatalf("expected ModeMarkdown, got %s", res.Mode)
 	}

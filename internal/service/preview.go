@@ -179,7 +179,7 @@ func (s *PreviewService) GetOrConvertPDF(
 	if err != nil {
 		return "", nil, err
 	}
-	if !meta.CanConvertPDF && meta.Mode != model.ModeOfficePDF && meta.Mode != model.ModeExcel && meta.Mode != model.ModePSD {
+	if !meta.CanConvertPDF && meta.Mode != model.ModeOfficePDF && meta.Mode != model.ModeDocx && meta.Mode != model.ModeExcel && meta.Mode != model.ModePSD {
 		return "", nil, ErrNotConvertible
 	}
 
@@ -258,6 +258,20 @@ func (s *PreviewService) GetOrConvertPDF(
 		return "", meta, err
 	}
 	return v.(string), meta, nil
+}
+
+// PrewarmPDF starts an asynchronous, singleflight-deduplicated PDF conversion in the background
+// for Office formats that default to PDF rendering (e.g. .doc/.ppt/.pptx), reducing time-to-first-page.
+func (s *PreviewService) PrewarmPDF(id string, watermark string) {
+	go func() {
+		timeout := s.cfg.GotenbergTimeout
+		if timeout <= 0 {
+			timeout = 180 * time.Second
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), timeout)
+		defer cancel()
+		_, _, _ = s.GetOrConvertPDF(ctx, id, ConvertRequest{Watermark: watermark})
+	}()
 }
 
 // GetArchiveTree returns the virtual directory tree of a cached archive without extracting it.

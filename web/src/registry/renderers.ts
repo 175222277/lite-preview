@@ -3,6 +3,7 @@ import type { PreviewMode } from '@/api/client'
 
 export const rendererRegistry: Record<PreviewMode, () => Promise<Component>> = {
   pdf: () => import('@/components/renderers/PdfViewer.vue'),
+  docx: () => import('@/components/renderers/DocxViewer.vue'),
   office_pdf: () => import('@/components/renderers/PdfViewer.vue'),
   excel: () => import('@/components/renderers/ExcelViewer.vue'),
   image: () => import('@/components/renderers/ImageViewer.vue'),

@@ -7,6 +7,7 @@ type PreviewMode string
 
 const (
 	ModePDF         PreviewMode = "pdf"
+	ModeDocx        PreviewMode = "docx"
 	ModeOfficePDF   PreviewMode = "office_pdf"
 	ModeExcel       PreviewMode = "excel"
 	ModeImage       PreviewMode = "image"

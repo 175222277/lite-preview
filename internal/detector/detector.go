@@ -129,8 +129,9 @@ func (d *Detector) classify(filePath, filename, mimeStr string, mtype *mimetype.
 	case "application/pdf":
 		return Result{MIME: mimeStr, Mode: model.ModePDF}
 	case "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-		"application/vnd.openxmlformats-officedocument.wordprocessingml.template",
-		"application/vnd.openxmlformats-officedocument.presentationml.presentation",
+		"application/vnd.openxmlformats-officedocument.wordprocessingml.template":
+		return Result{MIME: mimeStr, Mode: model.ModeDocx, CanConvertPDF: true}
+	case "application/vnd.openxmlformats-officedocument.presentationml.presentation",
 		"application/vnd.oasis.opendocument.text",
 		"application/vnd.oasis.opendocument.presentation",
 		"application/msword",
@@ -252,7 +253,9 @@ func (d *Detector) classifyZip(filePath, ext, mimeStr string) Result {
 		}
 	case ".vsdx":
 		return Result{MIME: "application/vnd.ms-visio.drawing.main+xml", Mode: model.ModeOfficePDF, CanConvertPDF: true}
-	case ".docx", ".dotx", ".pptx", ".odt", ".odp":
+	case ".docx", ".dotx":
+		return Result{MIME: "application/vnd.openxmlformats-officedocument.wordprocessingml.document", Mode: model.ModeDocx, CanConvertPDF: true}
+	case ".pptx", ".odt", ".odp":
 		return Result{MIME: mimeStr, Mode: model.ModeOfficePDF, CanConvertPDF: true}
 	case ".xlsx", ".ods":
 		return Result{MIME: mimeStr, Mode: model.ModeExcel, CanConvertPDF: true}

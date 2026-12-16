@@ -21,7 +21,10 @@ ingress:
   className: "nginx"
   annotations:
     nginx.ingress.kubernetes.io/x-forwarded-prefix: "/lite-preview"
-    # nginx.ingress.kubernetes.io/proxy-body-size: "50m"
+    nginx.ingress.kubernetes.io/proxy-body-size: "300m"
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "180"
+    nginx.ingress.kubernetes.io/proxy-send-timeout: "180"
+    nginx.ingress.kubernetes.io/proxy-request-buffering: "off"
   hosts:
     - host: ""
       paths:
@@ -66,7 +69,14 @@ environment:
     value: "10m"
   # 单次上传文件大小上限（MB）
   - name: MAX_UPLOAD_SIZE_MB
-    value: "50"
+    value: "300"
+  # Gotenberg 接收文件体积上限与转换超时
+  - name: API_BODY_LIMIT
+    value: "300MB"
+  - name: API_TIMEOUT
+    value: "180s"
+  - name: GOTENBERG_TIMEOUT
+    value: "180s"
   # Gotenberg 并发转换数
   - name: CONVERT_CONCURRENCY
     value: "2"
@@ -74,9 +84,9 @@ environment:
   - name: MAX_ARCHIVE_ENTRIES
     value: "2000"
   - name: MAX_ARCHIVE_ENTRY_SIZE_MB
-    value: "50"
+    value: "300"
   - name: MAX_ARCHIVE_TOTAL_SIZE_MB
-    value: "500"
+    value: "1024"
   # 是否允许通过 /onlinePreview 拉取远程 URL
   - name: ENABLE_URL_FETCH
     value: "false"
@@ -96,9 +106,11 @@ environment:
   - name: LIBREOFFICE_AUTO_START
     value: "false"
   - name: LIBREOFFICE_IDLE_SHUTDOWN_TIMEOUT
-    value: "3m"
+    value: "10m"
   - name: LIBREOFFICE_MAX_MEMORY
-    value: "512MB"
+    value: "1024MB"
+  - name: LIBREOFFICE_DOWNSCALE_IMAGES_TO
+    value: "1600"
 
 # 额外的 ConfigMap/Secret 环境变量来源；environment 中的同名变量优先。
 envFrom: []

@@ -14,6 +14,7 @@ import (
 
 func TestConvertToPDFStreamingAndErrorMapping(t *testing.T) {
 	var gotSinglePage, gotPassword, gotStages, gotFilename string
+	var gotBookmarks, gotLossless, gotQuality, gotReduceRes, gotMaxRes, gotUpdateIdx string
 	statusToReturn := http.StatusOK
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -32,6 +33,12 @@ func TestConvertToPDFStreamingAndErrorMapping(t *testing.T) {
 		gotSinglePage = r.FormValue("singlePage")
 		gotPassword = r.FormValue("password")
 		gotStages = r.FormValue("stages")
+		gotBookmarks = r.FormValue("nativeBookmarks")
+		gotLossless = r.FormValue("nativeLosslessImageCompression")
+		gotQuality = r.FormValue("nativeQuality")
+		gotReduceRes = r.FormValue("nativeReduceImageResolution")
+		gotMaxRes = r.FormValue("nativeMaxImageResolution")
+		gotUpdateIdx = r.FormValue("updateIndexes")
 		_, hdr, err := r.FormFile("files")
 		if err == nil && hdr != nil {
 			gotFilename = hdr.Filename
@@ -71,6 +78,10 @@ func TestConvertToPDFStreamingAndErrorMapping(t *testing.T) {
 	}
 	if gotSinglePage != "true" || gotPassword != "secret" || gotFilename != "report.docx" || !strings.Contains(gotStages, "stamp-text") {
 		t.Fatalf("unexpected multipart fields: singlePage=%q password=%q filename=%q stages=%q", gotSinglePage, gotPassword, gotFilename, gotStages)
+	}
+	if gotBookmarks != "true" || gotLossless != "false" || gotQuality != "80" || gotReduceRes != "true" || gotMaxRes != "150" || gotUpdateIdx != "false" {
+		t.Fatalf("unexpected preview optimization fields: bookmarks=%q lossless=%q quality=%q reduceRes=%q maxRes=%q updateIdx=%q",
+			gotBookmarks, gotLossless, gotQuality, gotReduceRes, gotMaxRes, gotUpdateIdx)
 	}
 
 	// Verify 422 maps to ErrMemoryLimitExceed

@@ -100,6 +100,12 @@ func (h *Handler) handleUpload(c *gin.Context) {
 		meta.Watermark = watermark
 	}
 
+	// Pre-warm Gotenberg conversion asynchronously for office_pdf files (.doc/.ppt/.pptx)
+	// so conversion overlaps with frontend route navigation and PDF.js chunk loading.
+	if meta.Mode == model.ModeOfficePDF {
+		h.svc.PrewarmPDF(meta.ID, meta.Watermark)
+	}
+
 	c.JSON(http.StatusOK, toUploadResponse(meta, h.cfg.CtxPath))
 }
 
