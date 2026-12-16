@@ -1,11 +1,12 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import * as pdfjsLib from 'pdfjs-dist'
 import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url'
 import { ZoomIn, ZoomOut, ChevronLeft, ChevronRight, Lock } from 'lucide-vue-next'
 import { getPdfFileUrl, getRawFileUrl, type FileMeta } from '@/api/client'
 
-pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl
+pdfjsLib.GlobalWorkerOptions.workerSrc =
+  typeof document !== 'undefined' ? new URL(pdfWorkerUrl, document.baseURI).href : pdfWorkerUrl
 
 const props = defineProps<{
   meta: FileMeta
@@ -98,6 +99,7 @@ async function loadPdf() {
     totalPages.value = pdfDoc.numPages
     currentPage.value = 1
     loading.value = false
+    await nextTick()
     await renderPage(1)
   } catch (err: any) {
     if (err?.name === 'PasswordException') {

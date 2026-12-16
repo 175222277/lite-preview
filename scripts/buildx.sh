@@ -59,6 +59,8 @@ case "$mode" in
     GO_IMAGE="${GO_IMAGE:-$registry/library/golang:1.27.4}"
     RUNTIME_IMAGE="${RUNTIME_IMAGE:-gotenberg/gotenberg:9-libreoffice}"
     GOPROXY="${GOPROXY:-https://goproxy.cn,direct}"
+    NPM_REGISTRY="${NPM_REGISTRY:-https://registry.npmmirror.com}"
+    DEBIAN_MIRROR="${DEBIAN_MIRROR:-https://mirrors.tuna.tsinghua.edu.cn}"
     builder="${builder:-harborbuilder-user}"
     if ! docker buildx inspect "$builder" >/dev/null 2>&1; then
       printf '无法访问 Buildx builder「%s」，请先配置当前用户的 builder。\n' "$builder" >&2
@@ -92,7 +94,7 @@ build_args=(--build-arg "VCS_REF=$revision")
 if [[ -n "$builder" ]]; then
   build_args+=(--builder "$builder")
 fi
-for arg in NODE_IMAGE GO_IMAGE RUNTIME_IMAGE NPM_REGISTRY GOPROXY; do
+for arg in NODE_IMAGE GO_IMAGE RUNTIME_IMAGE NPM_REGISTRY GOPROXY DEBIAN_MIRROR; do
   if [[ -n "${!arg:-}" ]]; then
     build_args+=(--build-arg "$arg=${!arg}")
   fi

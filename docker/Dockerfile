@@ -9,7 +9,7 @@ COPY web/package.json web/pnpm-lock.yaml ./
 ARG NPM_REGISTRY=https://registry.npmjs.org
 ENV npm_config_registry=${NPM_REGISTRY} COREPACK_NPM_REGISTRY=${NPM_REGISTRY}
 RUN --mount=type=cache,target=/root/.local/share/pnpm/store \
-    corepack enable && pnpm install --frozen-lockfile
+    corepack enable && pnpm install --frozen-lockfile --registry="${NPM_REGISTRY}"
 COPY web/ ./
 RUN pnpm build
 
@@ -32,10 +32,15 @@ RUN --mount=type=cache,target=/go/pkg/mod \
 # Stage 3: Single lightweight image based on Gotenberg 9 LibreOffice variant
 FROM ${RUNTIME_IMAGE}
 ARG VCS_REF=unknown
+ARG DEBIAN_MIRROR=""
 LABEL org.opencontainers.image.title="LitePreview" org.opencontainers.image.revision="${VCS_REF}"
 
 USER root
-RUN apt-get update && \
+RUN if [ -n "${DEBIAN_MIRROR}" ]; then \
+      sed -i "s|http://deb.debian.org|${DEBIAN_MIRROR}|g; s|https://deb.debian.org|${DEBIAN_MIRROR}|g" \
+        /etc/apt/sources.list /etc/apt/sources.list.d/*.sources /etc/apt/sources.list.d/*.list 2>/dev/null || true; \
+    fi && \
+    apt-get update && \
     apt-get install -y --no-install-recommends fonts-noto-cjk && \
     rm -rf /var/lib/apt/lists/* && \
     fc-cache -f && \

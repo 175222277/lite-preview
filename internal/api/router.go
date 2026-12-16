@@ -163,7 +163,11 @@ func mountSPA(r *gin.Engine, ctxPath string) {
 			return
 		}
 		inject := `<base href="` + html.EscapeString(ctxPath+"/") + `"><script>window.__CTX_PATH__=` + strconv.Quote(ctxPath) + `;</script>`
-		data = bytes.Replace(data, []byte("</head>"), []byte(inject+"</head>"), 1)
+		if bytes.Contains(data, []byte("<head>")) {
+			data = bytes.Replace(data, []byte("<head>"), []byte("<head>"+inject), 1)
+		} else {
+			data = bytes.Replace(data, []byte("</head>"), []byte(inject+"</head>"), 1)
+		}
 		c.Header("Cache-Control", "no-cache")
 		c.Data(http.StatusOK, "text/html; charset=utf-8", data)
 	})

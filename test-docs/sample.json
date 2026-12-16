@@ -1,0 +1,5 @@
+{
+  "service": "lite-preview",
+  "version": "v1",
+  "features": ["office", "excel", "pdf", "archive", "image"]
+}
