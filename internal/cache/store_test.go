@@ -65,3 +65,63 @@ func TestStoreEvictionLRUAndTTL(t *testing.T) {
 		t.Fatalf("expected newest file to remain: %v", err)
 	}
 }
+
+func TestStoreDeriveIDPersistenceAndHasRaw(t *testing.T) {
+	dir := t.TempDir()
+	store1, err := NewStore(dir, time.Hour, 1024*1024)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	sum, size, err := store1.SaveRawFromReader(strings.NewReader("deterministic cache payload"), 1024)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	id1 := store1.DeriveID(sum, "report.docx", "")
+	id2 := store1.DeriveID(sum, "report.docx", "")
+	if id1 != id2 {
+		t.Fatalf("expected deterministic ID, got %s vs %s", id1, id2)
+	}
+	if id1 == sum[:len(id1)] {
+		t.Fatalf("derived ID must be HMAC-protected, not a raw sha256 prefix")
+	}
+	if idOtherName := store1.DeriveID(sum, "renamed.docx", ""); idOtherName == id1 {
+		t.Fatalf("expected different filename to produce distinct ID")
+	}
+	if idOtherWM := store1.DeriveID(sum, "report.docx", "CONFIDENTIAL"); idOtherWM == id1 {
+		t.Fatalf("expected different watermark to produce distinct ID")
+	}
+
+	// Eviction must not remove the persisted .id_key
+	if err := store1.EvictOnce(); err != nil {
+		t.Fatal(err)
+	}
+
+	// Reopening store against same directory should produce identical IDs
+	store2, err := NewStore(dir, time.Hour, 1024*1024)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reopenedID := store2.DeriveID(sum, "report.docx", ""); reopenedID != id1 {
+		t.Fatalf("expected persisted HMAC key across restarts: got %s want %s", reopenedID, id1)
+	}
+
+	// HasRaw validation
+	if gotSize, ok := store2.HasRaw(sum, size); !ok || gotSize != size {
+		t.Fatalf("expected HasRaw hit with size %d, got ok=%v size=%d", size, ok, gotSize)
+	}
+	if _, ok := store2.HasRaw(sum, size+1); ok {
+		t.Fatalf("expected HasRaw miss on size mismatch")
+	}
+	if _, ok := store2.HasRaw("../evil", size); ok {
+		t.Fatalf("expected HasRaw reject invalid sha256")
+	}
+
+	// Expired raw file should not hit HasRaw
+	expired := time.Now().Add(-2 * time.Hour)
+	_ = os.Chtimes(store2.RawPath(sum), expired, expired)
+	if _, ok := store2.HasRaw(sum, size); ok {
+		t.Fatalf("expected HasRaw miss for expired raw file")
+	}
+}

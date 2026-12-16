@@ -3,6 +3,8 @@ package api
 import (
 	"archive/zip"
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"io"
 	"mime/multipart"
@@ -244,5 +246,176 @@ func TestCtxPathRouting(t *testing.T) {
 	expectedPrefix := "/lite-preview/view/"
 	if len(resp.PreviewURL) <= len(expectedPrefix) || resp.PreviewURL[:len(expectedPrefix)] != expectedPrefix {
 		t.Fatalf("expected previewUrl starting with %q, got %q", expectedPrefix, resp.PreviewURL)
+	}
+}
+
+func TestDeterministicUploadIDAndUploadCheck(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	mockGotenberg := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer mockGotenberg.Close()
+
+	cfg := &config.Config{
+		Port:               "8080",
+		GotenbergURL:       mockGotenberg.URL,
+		GotenbergTimeout:   5 * time.Second,
+		CacheDir:           t.TempDir(),
+		CacheTTL:           time.Hour,
+		CacheMaxSizeMB:     100,
+		MaxUploadSizeMB:    1,
+		ConvertConcurrency: 2,
+		MaxArchiveEntries:  100,
+		MaxArchiveEntryMB:  1,
+		MaxArchiveTotalMB:  10,
+		APISecret:          "test-secret-key",
+		EnableUploadUI:     true,
+	}
+
+	store, err := cache.NewStore(cfg.CacheDir, cfg.CacheTTL, cfg.CacheMaxBytes())
+	if err != nil {
+		t.Fatal(err)
+	}
+	det := detector.New(false)
+	got := gotenberg.NewClient(cfg.GotenbergURL, cfg.GotenbergTimeout)
+	vfs := archive.NewVFS(archive.Limits{MaxEntries: 100, MaxEntryBytes: 1 << 20, MaxTotalBytes: 10 << 20})
+	svc := service.NewPreviewService(cfg, store, det, got, vfs)
+	router := NewRouter(cfg, svc)
+
+	// Build a minimal valid .docx ZIP payload so detector classifies it as ModeDocx
+	var docxBuf bytes.Buffer
+	zw := zip.NewWriter(&docxBuf)
+	f1, _ := zw.Create("[Content_Types].xml")
+	_, _ = io.WriteString(f1, `<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"></Types>`)
+	f2, _ := zw.Create("word/document.xml")
+	_, _ = io.WriteString(f2, `<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>Hello</w:t></w:r></w:p></w:body></w:document>`)
+	_ = zw.Close()
+
+	payload := docxBuf.Bytes()
+	sumBytes := sha256.Sum256(payload)
+	sumHex := hex.EncodeToString(sumBytes[:])
+
+	doCheck := func(body any, apiKey string) *httptest.ResponseRecorder {
+		raw, _ := json.Marshal(body)
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/upload/check", bytes.NewReader(raw))
+		req.Header.Set("Content-Type", "application/json")
+		if apiKey != "" {
+			req.Header.Set("X-API-Key", apiKey)
+		}
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// 1. Auth required on /upload/check
+	unauthRec := doCheck(model.UploadCheckRequest{SHA256: sumHex, Size: int64(len(payload)), Filename: "demo.docx"}, "")
+	if unauthRec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 without api key, got %d", unauthRec.Code)
+	}
+
+	// 2. Miss before first upload
+	missRec := doCheck(model.UploadCheckRequest{SHA256: sumHex, Size: int64(len(payload)), Filename: "demo.docx"}, cfg.APISecret)
+	if missRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 on miss, got %d: %s", missRec.Code, missRec.Body.String())
+	}
+	var missResp model.UploadCheckResponse
+	_ = json.Unmarshal(missRec.Body.Bytes(), &missResp)
+	if missResp.Hit || missResp.File != nil {
+		t.Fatalf("expected miss before upload, got %+v", missResp)
+	}
+
+	// 3. First upload -> returns ModeDocx
+	uploadDoc := func(filename, watermark string, wmAfterFile bool) model.UploadResponse {
+		var body bytes.Buffer
+		mw := multipart.NewWriter(&body)
+		if watermark != "" && !wmAfterFile {
+			_ = mw.WriteField("watermark", watermark)
+		}
+		part, _ := mw.CreateFormFile("file", filename)
+		_, _ = part.Write(payload)
+		if watermark != "" && wmAfterFile {
+			_ = mw.WriteField("watermark", watermark)
+		}
+		_ = mw.Close()
+
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/upload", &body)
+		req.Header.Set("Content-Type", mw.FormDataContentType())
+		req.Header.Set("X-API-Key", cfg.APISecret)
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("upload failed: %d %s", rec.Code, rec.Body.String())
+		}
+		var resp model.UploadResponse
+		_ = json.Unmarshal(rec.Body.Bytes(), &resp)
+		return resp
+	}
+
+	first := uploadDoc("demo.docx", "", false)
+	if first.Mode != model.ModeDocx {
+		t.Fatalf("expected docx mode, got %s", first.Mode)
+	}
+
+	// 4. Re-upload identical file -> must return identical ID (browser HTTP cache hit)
+	second := uploadDoc("demo.docx", "", false)
+	if second.ID != first.ID {
+		t.Fatalf("expected identical ID on re-upload, got %s vs %s", second.ID, first.ID)
+	}
+
+	// 5. /upload/check hit -> returns identical ID without uploading file
+	hitRec := doCheck(model.UploadCheckRequest{SHA256: sumHex, Size: int64(len(payload)), Filename: "demo.docx"}, cfg.APISecret)
+	if hitRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 on check hit, got %d: %s", hitRec.Code, hitRec.Body.String())
+	}
+	var hitResp model.UploadCheckResponse
+	_ = json.Unmarshal(hitRec.Body.Bytes(), &hitResp)
+	if !hitResp.Hit || hitResp.File == nil || hitResp.File.ID != first.ID {
+		t.Fatalf("expected hit with id=%s, got %+v", first.ID, hitResp)
+	}
+
+	// 6. /upload/check with renamed file -> still hits raw cache, returns distinct session ID with new filename
+	renamedRec := doCheck(model.UploadCheckRequest{SHA256: sumHex, Size: int64(len(payload)), Filename: "final.docx"}, cfg.APISecret)
+	var renamedResp model.UploadCheckResponse
+	_ = json.Unmarshal(renamedRec.Body.Bytes(), &renamedResp)
+	if !renamedResp.Hit || renamedResp.File == nil || renamedResp.File.ID == first.ID || renamedResp.File.Filename != "final.docx" {
+		t.Fatalf("expected hit with distinct ID and filename=final.docx, got %+v", renamedResp)
+	}
+	metaRec := httptest.NewRecorder()
+	router.ServeHTTP(metaRec, httptest.NewRequest(http.MethodGet, "/api/v1/preview/"+renamedResp.File.ID+"/meta", nil))
+	if metaRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 loading renamed meta, got %d", metaRec.Code)
+	}
+
+	// 7. Validation errors & size guard on /upload/check
+	badShaRec := doCheck(model.UploadCheckRequest{SHA256: "not-a-sha256", Size: 10, Filename: "demo.docx"}, cfg.APISecret)
+	if badShaRec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 on invalid sha256, got %d", badShaRec.Code)
+	}
+	tooBigRec := doCheck(model.UploadCheckRequest{SHA256: sumHex, Size: 5 * 1024 * 1024, Filename: "demo.docx"}, cfg.APISecret)
+	if tooBigRec.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("expected 413 on oversized check, got %d", tooBigRec.Code)
+	}
+	wrongSizeRec := doCheck(model.UploadCheckRequest{SHA256: sumHex, Size: int64(len(payload)) + 1, Filename: "demo.docx"}, cfg.APISecret)
+	var wrongSizeResp model.UploadCheckResponse
+	_ = json.Unmarshal(wrongSizeRec.Body.Bytes(), &wrongSizeResp)
+	if wrongSizeResp.Hit {
+		t.Fatalf("expected miss on size mismatch, got %+v", wrongSizeResp)
+	}
+
+	// 8. Watermark arriving after file part in multipart upload persists cleanly to disk
+	wmAfter := uploadDoc("demo.docx", "INTERNAL", true)
+	if wmAfter.ID == first.ID || wmAfter.Watermark != "INTERNAL" {
+		t.Fatalf("expected watermark-scoped ID and watermark=INTERNAL, got %+v", wmAfter)
+	}
+	wmMetaRec := httptest.NewRecorder()
+	router.ServeHTTP(wmMetaRec, httptest.NewRequest(http.MethodGet, "/api/v1/preview/"+wmAfter.ID+"/meta", nil))
+	if wmMetaRec.Code != http.StatusOK {
+		t.Fatalf("expected persisted meta for watermark-after-file upload, got %d", wmMetaRec.Code)
+	}
+	var persistedMeta model.FileMeta
+	_ = json.Unmarshal(wmMetaRec.Body.Bytes(), &persistedMeta)
+	if persistedMeta.Watermark != "INTERNAL" {
+		t.Fatalf("expected persisted watermark INTERNAL, got %q", persistedMeta.Watermark)
 	}
 }

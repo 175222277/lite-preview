@@ -95,9 +95,14 @@ func (h *Handler) handleUpload(c *gin.Context) {
 		return
 	}
 
-	// If watermark arrived after file part, update meta cleanly.
+	// If watermark arrived after file part, derive the watermark-scoped ID and persist meta cleanly.
 	if watermark != "" && meta.Watermark != watermark {
-		meta.Watermark = watermark
+		updated, err := h.svc.UpsertMetaFromRaw(meta.SHA256, meta.Size, meta.Filename, watermark)
+		if err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to update preview metadata"})
+			return
+		}
+		meta = updated
 	}
 
 	// Pre-warm Gotenberg conversion asynchronously for office_pdf files (.doc/.ppt/.pptx)
@@ -107,6 +112,55 @@ func (h *Handler) handleUpload(c *gin.Context) {
 	}
 
 	c.JSON(http.StatusOK, toUploadResponse(meta, h.cfg.CtxPath))
+}
+
+// handleUploadCheck handles POST /api/v1/upload/check for instant-upload deduplication.
+func (h *Handler) handleUploadCheck(c *gin.Context) {
+	var req model.UploadCheckRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid upload check payload"})
+		return
+	}
+
+	sha := strings.ToLower(strings.TrimSpace(req.SHA256))
+	if !cache.IsValidSHA256Hex(sha) {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "sha256 must be a 64-character hex digest"})
+		return
+	}
+	if req.Size < 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "size must be non-negative"})
+		return
+	}
+
+	filename := strings.TrimSpace(req.Filename)
+	if filename == "" {
+		filename = "uploaded_file"
+	}
+
+	meta, hit, err := h.svc.CheckCachedUpload(sha, req.Size, filename, req.Watermark)
+	if err != nil {
+		if errors.Is(err, cache.ErrFileTooLarge) {
+			c.JSON(http.StatusRequestEntityTooLarge, gin.H{"error": fmt.Sprintf("file exceeds maximum size of %dMB", h.cfg.MaxUploadSizeMB)})
+			return
+		}
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to check upload cache"})
+		return
+	}
+
+	if !hit || meta == nil {
+		c.JSON(http.StatusOK, model.UploadCheckResponse{Hit: false})
+		return
+	}
+
+	if meta.Mode == model.ModeOfficePDF {
+		h.svc.PrewarmPDF(meta.ID, meta.Watermark)
+	}
+
+	resp := toUploadResponse(meta, h.cfg.CtxPath)
+	c.JSON(http.StatusOK, model.UploadCheckResponse{
+		Hit:  true,
+		File: &resp,
+	})
 }
 
 // handleOnlinePreview implements kkFileView-compatible GET /onlinePreview?url=<base64_or_raw>.

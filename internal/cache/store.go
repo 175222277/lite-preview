@@ -2,6 +2,7 @@ package cache
 
 import (
 	"context"
+	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
@@ -31,6 +32,7 @@ type Store struct {
 	convertedDir string
 	metaDir      string
 	tmpDir       string
+	idKey        []byte
 	ttl          time.Duration
 	maxBytes     int64
 }
@@ -51,6 +53,11 @@ func NewStore(baseDir string, ttl time.Duration, maxBytes int64) (*Store, error)
 			return nil, fmt.Errorf("create cache dir %s: %w", dir, err)
 		}
 	}
+	key, err := loadOrCreateIDKey(filepath.Join(baseDir, ".id_key"))
+	if err != nil {
+		return nil, fmt.Errorf("init cache id key: %w", err)
+	}
+	s.idKey = key
 	return s, nil
 }
 
@@ -215,6 +222,101 @@ func (s *Store) Touch(p string) {
 // GenerateID creates a URL-safe 16-char hex ID.
 func GenerateID() string {
 	return randomHex(8)
+}
+
+// DeriveID derives a deterministic, unguessable 24-char hex preview ID from
+// content hash, sanitized filename, and watermark using the persisted store HMAC key.
+func (s *Store) DeriveID(sha256Hex, filename, watermark string) string {
+	mac := hmac.New(sha256.New, s.idKey)
+	_, _ = fmt.Fprintf(mac, "%s\x00%d:%s\x00%d:%s",
+		strings.ToLower(sha256Hex),
+		len(filename), filename,
+		len(watermark), watermark,
+	)
+	return hex.EncodeToString(mac.Sum(nil)[:12])
+}
+
+// HasRaw checks whether a non-expired raw file matching sha256Hex (and expectedSize when >= 0)
+// is cached on disk, refreshing its LRU mtime on hit.
+func (s *Store) HasRaw(sha256Hex string, expectedSize int64) (int64, bool) {
+	sha := strings.ToLower(strings.TrimSpace(sha256Hex))
+	if !IsValidSHA256Hex(sha) {
+		return 0, false
+	}
+	rawPath := s.RawPath(sha)
+	info, err := os.Stat(rawPath)
+	if err != nil || info.IsDir() {
+		return 0, false
+	}
+	if expectedSize >= 0 && info.Size() != expectedSize {
+		return 0, false
+	}
+	if s.ttl > 0 && time.Since(info.ModTime()) > s.ttl {
+		return 0, false
+	}
+	s.Touch(rawPath)
+	return info.Size(), true
+}
+
+// IsValidSHA256Hex returns true if s is a 64-char lowercase hex SHA-256 digest.
+func IsValidSHA256Hex(s string) bool {
+	if len(s) != 64 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+			return false
+		}
+	}
+	return true
+}
+
+func loadOrCreateIDKey(keyPath string) ([]byte, error) {
+	if raw, err := os.ReadFile(keyPath); err == nil {
+		if decoded, decErr := hex.DecodeString(strings.TrimSpace(string(raw))); decErr == nil && len(decoded) >= 16 {
+			return decoded, nil
+		}
+	}
+
+	key := make([]byte, 32)
+	if _, err := rand.Read(key); err != nil {
+		return nil, err
+	}
+	encoded := []byte(hex.EncodeToString(key))
+
+	f, err := os.OpenFile(keyPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		if errors.Is(err, os.ErrExist) {
+			if raw, readErr := os.ReadFile(keyPath); readErr == nil {
+				if decoded, decErr := hex.DecodeString(strings.TrimSpace(string(raw))); decErr == nil && len(decoded) >= 16 {
+					return decoded, nil
+				}
+			}
+			// Existing file was corrupted; overwrite atomically.
+			tmp := keyPath + "." + randomHex(6)
+			if writeErr := os.WriteFile(tmp, encoded, 0o600); writeErr != nil {
+				return nil, writeErr
+			}
+			if renameErr := os.Rename(tmp, keyPath); renameErr != nil {
+				_ = os.Remove(tmp)
+				return nil, renameErr
+			}
+			return key, nil
+		}
+		return nil, err
+	}
+	_, writeErr := f.Write(encoded)
+	closeErr := f.Close()
+	if writeErr != nil {
+		_ = os.Remove(keyPath)
+		return nil, writeErr
+	}
+	if closeErr != nil {
+		_ = os.Remove(keyPath)
+		return nil, closeErr
+	}
+	return key, nil
 }
 
 // StartEvictor runs periodic TTL and LRU disk eviction until ctx is canceled.

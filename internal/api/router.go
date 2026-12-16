@@ -49,6 +49,7 @@ func NewRouter(cfg *config.Config, svc *service.PreviewService) *gin.Engine {
 	v1 := base.Group("/api/v1")
 	{
 		v1.GET("/config", h.handlePublicConfig)
+		v1.POST("/upload/check", authMW, h.handleUploadCheck)
 		v1.POST("/upload", authMW, h.handleUpload)
 		v1.GET("/preview/:id/meta", h.handleGetMeta)
 		v1.GET("/file/:id/raw", h.handleServeRaw)

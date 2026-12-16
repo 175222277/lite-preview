@@ -1,3 +1,5 @@
+import { computeFileSha256 } from '@/utils/sha256'
+
 export type PreviewMode =
   | 'pdf'
   | 'docx'
@@ -83,9 +85,56 @@ export async function fetchPublicConfig(): Promise<PublicConfig> {
 }
 
 export interface UploadProgress {
+  phase?: 'hashing' | 'uploading'
   percent: number
   loaded: number
   total: number
+}
+
+interface UploadCheckResponse {
+  hit: boolean
+  file?: FileMeta
+}
+
+class UploadCheckAbortError extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = 'UploadCheckAbortError'
+  }
+}
+
+async function checkUploadCache(
+  payload: { sha256: string; size: number; filename: string; watermark?: string },
+  apiKey?: string
+): Promise<FileMeta | null> {
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+  }
+  if (apiKey) {
+    headers['X-API-Key'] = apiKey
+  }
+
+  const res = await fetch(apiUrl('/api/v1/upload/check'), {
+    method: 'POST',
+    headers,
+    body: JSON.stringify(payload),
+  })
+  const data = await res.json().catch(() => ({}))
+
+  if (res.status === 401 || res.status === 403 || res.status === 413) {
+    throw new UploadCheckAbortError(
+      data.error ||
+        (res.status === 413
+          ? '文件体积超出服务端上传上限 (HTTP 413)'
+          : `鉴权失败 (HTTP ${res.status})`)
+    )
+  }
+  if (!res.ok) {
+    return null
+  }
+
+  const checked = data as UploadCheckResponse
+  return checked.hit && checked.file ? checked.file : null
 }
 
 export async function uploadFile(
@@ -96,6 +145,31 @@ export async function uploadFile(
     onProgress?: (progress: UploadProgress) => void
   }
 ): Promise<FileMeta> {
+  // Fast path: compute local SHA-256 and check if the server already has this file cached.
+  // Any non-auth/non-size failure degrades transparently to standard upload.
+  try {
+    const sha256 = await computeFileSha256(file, (p) => {
+      opts?.onProgress?.({ phase: 'hashing', ...p })
+    })
+    const cached = await checkUploadCache(
+      {
+        sha256,
+        size: file.size,
+        filename: file.name,
+        watermark: opts?.watermark,
+      },
+      opts?.apiKey
+    )
+    if (cached) {
+      opts?.onProgress?.({ phase: 'uploading', percent: 100, loaded: file.size, total: file.size })
+      return cached
+    }
+  } catch (err) {
+    if (err instanceof UploadCheckAbortError) {
+      throw err
+    }
+  }
+
   const form = new FormData()
   if (opts?.watermark) {
     form.append('watermark', opts.watermark)
@@ -110,9 +184,11 @@ export async function uploadFile(
     }
 
     if (opts?.onProgress) {
+      opts.onProgress({ phase: 'uploading', percent: 0, loaded: 0, total: file.size })
       xhr.upload.onprogress = (ev) => {
         if (ev.lengthComputable && ev.total > 0) {
           opts.onProgress?.({
+            phase: 'uploading',
             percent: Math.min(100, Math.round((ev.loaded / ev.total) * 100)),
             loaded: ev.loaded,
             total: ev.total,

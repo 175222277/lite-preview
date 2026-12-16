@@ -36,7 +36,7 @@ async function handleFiles(files: FileList | null) {
   }
 
   uploading.value = true
-  uploadProgress.value = { percent: 0, loaded: 0, total: file.size }
+  uploadProgress.value = { phase: 'hashing', percent: 0, loaded: 0, total: file.size }
   try {
     const meta = await uploadFile(file, {
       watermark: watermark.value.trim() || undefined,
@@ -150,7 +150,12 @@ function onDrop(e: DragEvent) {
             <UploadCloud class="mx-auto h-9 w-9 text-slate-400" />
             <p class="mt-2.5 text-sm font-medium text-slate-800">
               <template v-if="uploading && uploadProgress">
-                {{ uploadProgress.percent >= 100 ? '上传完成，正在识别文件类型...' : `正在上传 ${uploadProgress.percent}% · ${formatBytes(uploadProgress.loaded)} / ${formatBytes(uploadProgress.total)}` }}
+                <template v-if="uploadProgress.phase === 'hashing'">
+                  正在校验缓存指纹 {{ uploadProgress.percent }}%...
+                </template>
+                <template v-else>
+                  {{ uploadProgress.percent >= 100 ? '上传完成，正在识别文件类型...' : `正在上传 ${uploadProgress.percent}% · ${formatBytes(uploadProgress.loaded)} / ${formatBytes(uploadProgress.total)}` }}
+                </template>
               </template>
               <template v-else-if="uploading">
                 正在上传并识别文件类型...

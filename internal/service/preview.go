@@ -81,12 +81,45 @@ func (s *PreviewService) IngestReader(
 	filename string,
 	watermark string,
 ) (*model.FileMeta, error) {
-	safeName := security.SanitizeFilename(filename)
 	shaHex, size, err := s.store.SaveRawFromReader(r, s.cfg.MaxUploadBytes())
 	if err != nil {
 		return nil, err
 	}
+	return s.UpsertMetaFromRaw(shaHex, size, filename, watermark)
+}
 
+// CheckCachedUpload checks whether raw content for sha256Hex + expectedSize is already cached.
+// On hit, it refreshes LRU/TTL metadata and returns the deterministic preview session.
+func (s *PreviewService) CheckCachedUpload(
+	sha256Hex string,
+	expectedSize int64,
+	filename string,
+	watermark string,
+) (*model.FileMeta, bool, error) {
+	if maxBytes := s.cfg.MaxUploadBytes(); maxBytes > 0 && expectedSize > maxBytes {
+		return nil, false, cache.ErrFileTooLarge
+	}
+	shaHex := strings.ToLower(strings.TrimSpace(sha256Hex))
+	actualSize, ok := s.store.HasRaw(shaHex, expectedSize)
+	if !ok {
+		return nil, false, nil
+	}
+	meta, err := s.UpsertMetaFromRaw(shaHex, actualSize, filename, watermark)
+	if err != nil {
+		return nil, false, err
+	}
+	return meta, true, nil
+}
+
+// UpsertMetaFromRaw detects file metadata from an already-cached raw file and persists it
+// under a deterministic HMAC-derived preview ID so repeated uploads reuse browser/server caches.
+func (s *PreviewService) UpsertMetaFromRaw(
+	shaHex string,
+	size int64,
+	filename string,
+	watermark string,
+) (*model.FileMeta, error) {
+	safeName := security.SanitizeFilename(filename)
 	rawPath := s.store.RawPath(shaHex)
 	detRes := s.detector.DetectFile(rawPath, safeName)
 
@@ -97,7 +130,7 @@ func (s *PreviewService) IngestReader(
 
 	now := time.Now().UTC()
 	meta := &model.FileMeta{
-		ID:            cache.GenerateID(),
+		ID:            s.store.DeriveID(shaHex, safeName, wm),
 		SHA256:        shaHex,
 		Filename:      safeName,
 		Size:          size,

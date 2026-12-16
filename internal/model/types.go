@@ -56,6 +56,20 @@ type UploadResponse struct {
 	PreviewURL    string      `json:"previewUrl"`
 }
 
+// UploadCheckRequest checks whether a file matching SHA-256 and size is already cached.
+type UploadCheckRequest struct {
+	SHA256    string `json:"sha256" binding:"required"`
+	Size      int64  `json:"size"`
+	Filename  string `json:"filename"`
+	Watermark string `json:"watermark"`
+}
+
+// UploadCheckResponse reports whether an instant-upload cache hit occurred.
+type UploadCheckResponse struct {
+	Hit  bool            `json:"hit"`
+	File *UploadResponse `json:"file,omitempty"`
+}
+
 // ArchiveNode represents a file or directory inside a compressed archive.
 type ArchiveNode struct {
 	Name     string         `json:"name"`
