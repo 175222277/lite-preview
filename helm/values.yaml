@@ -60,10 +60,10 @@ environment:
     value: "/data/cache"
   # 缓存过期时间
   - name: CACHE_TTL
-    value: "24h"
+    value: "72h"
   # 磁盘缓存容量上限（MB）
   - name: CACHE_MAX_SIZE_MB
-    value: "2048"
+    value: "12288"
   # 缓存清理间隔
   - name: CACHE_CLEANUP_INTERVAL
     value: "10m"
