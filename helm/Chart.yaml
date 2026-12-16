@@ -1,0 +1,10 @@
+apiVersion: v2
+# 应用名称 必填，且必须是英文，不能包含特殊字符或空格等
+name: lite-preview
+# 应用描述 必填，描述应用的功能
+description_cn: 轻量级通用文件在线预览服务
+version: 0.1.0
+appVersion: "1.0.0"
+maintainers:
+  - name: ljwang
+    email: ljwang@njhf.com

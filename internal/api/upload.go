@@ -100,7 +100,7 @@ func (h *Handler) handleUpload(c *gin.Context) {
 		meta.Watermark = watermark
 	}
 
-	c.JSON(http.StatusOK, toUploadResponse(meta))
+	c.JSON(http.StatusOK, toUploadResponse(meta, h.cfg.CtxPath))
 }
 
 // handleOnlinePreview implements kkFileView-compatible GET /onlinePreview?url=<base64_or_raw>.
@@ -131,7 +131,7 @@ func (h *Handler) handleOnlinePreview(c *gin.Context) {
 		return
 	}
 
-	c.Redirect(http.StatusFound, "/view/"+meta.ID)
+	c.Redirect(http.StatusFound, h.cfg.CtxPath+"/view/"+meta.ID)
 }
 
 func decodeURLParam(v string) string {
@@ -157,7 +157,7 @@ func decodeURLParam(v string) string {
 	return v
 }
 
-func toUploadResponse(meta *model.FileMeta) model.UploadResponse {
+func toUploadResponse(meta *model.FileMeta, ctxPath string) model.UploadResponse {
 	return model.UploadResponse{
 		ID:            meta.ID,
 		Filename:      meta.Filename,
@@ -166,6 +166,6 @@ func toUploadResponse(meta *model.FileMeta) model.UploadResponse {
 		Mode:          meta.Mode,
 		CanConvertPDF: meta.CanConvertPDF,
 		Watermark:     meta.Watermark,
-		PreviewURL:    "/view/" + meta.ID,
+		PreviewURL:    ctxPath + "/view/" + meta.ID,
 	}
 }

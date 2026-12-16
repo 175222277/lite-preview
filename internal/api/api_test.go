@@ -171,3 +171,78 @@ func TestFullAPIFlowRangeSingleflightArchiveAndSSRF(t *testing.T) {
 		t.Fatalf("expected 403 for SSRF cloud metadata URL, got %d", ssrfRec.Code)
 	}
 }
+
+func TestCtxPathRouting(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	mockGotenberg := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer mockGotenberg.Close()
+
+	cfg := &config.Config{
+		Port:               "8080",
+		CtxPath:            "/lite-preview",
+		GotenbergURL:       mockGotenberg.URL,
+		GotenbergTimeout:   5 * time.Second,
+		CacheDir:           t.TempDir(),
+		CacheTTL:           time.Hour,
+		CacheMaxSizeMB:     100,
+		MaxUploadSizeMB:    10,
+		ConvertConcurrency: 2,
+		MaxArchiveEntries:  100,
+		MaxArchiveEntryMB:  10,
+		MaxArchiveTotalMB:  50,
+		EnableUploadUI:     true,
+	}
+
+	store, err := cache.NewStore(cfg.CacheDir, cfg.CacheTTL, cfg.CacheMaxBytes())
+	if err != nil {
+		t.Fatal(err)
+	}
+	det := detector.New(false)
+	got := gotenberg.NewClient(cfg.GotenbergURL, cfg.GotenbergTimeout)
+	vfs := archive.NewVFS(archive.Limits{MaxEntries: 100, MaxEntryBytes: 10 << 20, MaxTotalBytes: 50 << 20})
+	svc := service.NewPreviewService(cfg, store, det, got, vfs)
+	router := NewRouter(cfg, svc)
+
+	// Root /healthz still works for K8s probes
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/healthz", nil))
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected /healthz 200, got %d", w.Code)
+	}
+
+	// Prefixed API endpoint works
+	w = httptest.NewRecorder()
+	router.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/lite-preview/api/v1/config", nil))
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected /lite-preview/api/v1/config 200, got %d", w.Code)
+	}
+
+	// Upload returns prefixed previewUrl
+	var body bytes.Buffer
+	mw := multipart.NewWriter(&body)
+	part, err := mw.CreateFormFile("file", "note.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = part.Write([]byte("hello ctxpath"))
+	_ = mw.Close()
+
+	req := httptest.NewRequest(http.MethodPost, "/lite-preview/api/v1/upload", &body)
+	req.Header.Set("Content-Type", mw.FormDataContentType())
+	w = httptest.NewRecorder()
+	router.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected upload 200, got %d: %s", w.Code, w.Body.String())
+	}
+	var resp model.UploadResponse
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	expectedPrefix := "/lite-preview/view/"
+	if len(resp.PreviewURL) <= len(expectedPrefix) || resp.PreviewURL[:len(expectedPrefix)] != expectedPrefix {
+		t.Fatalf("expected previewUrl starting with %q, got %q", expectedPrefix, resp.PreviewURL)
+	}
+}

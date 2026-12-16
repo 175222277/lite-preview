@@ -1,4 +1,4 @@
-.PHONY: build-web build-server build test docker-build docker-run clean
+.PHONY: build-web build-server build test docker-build docker-run buildx buildx-load clean
 
 IMAGE_NAME ?= lite-preview:v1
 
@@ -15,6 +15,12 @@ test:
 
 docker-build:
 	docker build -f docker/Dockerfile -t $(IMAGE_NAME) .
+
+buildx:
+	bash scripts/buildx.sh internal
+
+buildx-load:
+	bash scripts/buildx.sh load
 
 docker-run:
 	docker run -d \

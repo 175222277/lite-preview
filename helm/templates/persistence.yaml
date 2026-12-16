@@ -1,0 +1,38 @@
+{{- if .Values.persistence.enabled -}}
+---
+apiVersion: v1
+kind: PersistentVolume
+metadata:
+  name: {{ include "common.pv.name" . }}
+  labels:
+    {{- include "common.labels" . | nindent 4 }}
+spec:
+  capacity:
+    storage: {{ .Values.persistence.resources.requests.storage }}
+  accessModes:
+    {{- range .Values.persistence.accessModes }}
+    - {{ . }}
+    {{- end }}
+  persistentVolumeReclaimPolicy: Retain
+  storageClassName: "seaweedfs-storage"
+  csi:
+    driver: seaweedfs-csi-driver
+    volumeHandle: {{ .Values.persistence.externalName | default (include "common.name" .) }}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ include "common.pvc.name" . }}
+  labels:
+    {{- include "common.labels" . | nindent 4 }}
+spec:
+  accessModes:
+    {{- range .Values.persistence.accessModes }}
+    - {{ . }}
+    {{- end }}
+  resources:
+    requests:
+      storage: {{ .Values.persistence.resources.requests.storage }}
+  volumeName: {{ include "common.pv.name" . }}
+  storageClassName: "seaweedfs-storage"
+{{- end -}}

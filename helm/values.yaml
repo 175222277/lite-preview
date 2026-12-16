@@ -1,0 +1,159 @@
+# 本地磁盘缓存为单实例独占，保持单副本。
+replicaCount: 1
+
+# 镜像配置
+# 注意 tag 要用 "" 包裹起来，否则会出问题
+image:
+  repository: harbor.njhf/ljwang0518/lite-preview
+  tag: "latest"
+  pullPolicy: Always
+
+# 服务端口配置
+service:
+  type: ClusterIP
+  port: 8080
+  targetPort: 8080
+
+# Ingress 配置
+# 前端访问或集群外调用的场景才需要开启
+ingress:
+  enabled: true
+  className: "nginx"
+  annotations:
+    nginx.ingress.kubernetes.io/x-forwarded-prefix: "/lite-preview"
+    # nginx.ingress.kubernetes.io/proxy-body-size: "50m"
+  hosts:
+    - host: ""
+      paths:
+        - path: /lite-preview
+          pathType: Prefix
+  tls: []
+
+# 持久化存储配置（默认使用 SeaweedFS CSI）
+persistence:
+  enabled: true
+  # 可选: 共享其他模块的卷。填写目标模块的名称（即其 common.name / nameOverride），
+  # 则本模块的 volumeHandle 会指向该模块在 SeaweedFS 中的同一份数据。
+  # 留空则默认使用本模块自身的名称。
+  # externalName: ""
+  accessModes: ["ReadWriteMany"]
+  resources:
+    requests:
+      storage: 20Gi
+  # 定义需要挂载的目录
+  subPaths:
+    - mountPath: /data/cache
+      subPath: cache
+
+environment:
+  # 应用上下文路径（子路径部署时使用，如 /lite-preview；根路径部署留空）
+  - name: CTX_PATH
+    value: "/lite-preview"
+  # 服务监听端口
+  - name: PREVIEW_PORT
+    value: "8080"
+  # 缓存目录路径
+  - name: CACHE_DIR
+    value: "/data/cache"
+  # 缓存过期时间
+  - name: CACHE_TTL
+    value: "24h"
+  # 磁盘缓存容量上限（MB）
+  - name: CACHE_MAX_SIZE_MB
+    value: "2048"
+  # 缓存清理间隔
+  - name: CACHE_CLEANUP_INTERVAL
+    value: "10m"
+  # 单次上传文件大小上限（MB）
+  - name: MAX_UPLOAD_SIZE_MB
+    value: "50"
+  # Gotenberg 并发转换数
+  - name: CONVERT_CONCURRENCY
+    value: "2"
+  # 压缩包单次抽取条目上限、单条目上限（MB）、总大小上限（MB）
+  - name: MAX_ARCHIVE_ENTRIES
+    value: "2000"
+  - name: MAX_ARCHIVE_ENTRY_SIZE_MB
+    value: "50"
+  - name: MAX_ARCHIVE_TOTAL_SIZE_MB
+    value: "500"
+  # 是否允许通过 /onlinePreview 拉取远程 URL
+  - name: ENABLE_URL_FETCH
+    value: "false"
+  # 允许拉取的远程域名白名单（逗号分隔）
+  - name: URL_ALLOW_HOSTS
+    value: ""
+  # 是否开启前端上传页面
+  - name: ENABLE_UPLOAD_UI
+    value: "true"
+  # 是否开启 DWG 预览插件
+  - name: ENABLE_DWG_PLUGIN
+    value: "false"
+  # Go 运行时内存软上限
+  - name: GOMEMLIMIT
+    value: "256MiB"
+  # LibreOffice 按需启动与空闲回收配置
+  - name: LIBREOFFICE_AUTO_START
+    value: "false"
+  - name: LIBREOFFICE_IDLE_SHUTDOWN_TIMEOUT
+    value: "3m"
+  - name: LIBREOFFICE_MAX_MEMORY
+    value: "512MB"
+
+# 额外的 ConfigMap/Secret 环境变量来源；environment 中的同名变量优先。
+envFrom: []
+
+# 资源请求
+resources: {}
+  # requests:
+  #   cpu: 200m
+  #   memory: 256Mi
+  # limits:
+  #   cpu: 1000m
+  #   memory: 1Gi
+
+# 自动扩容
+autoscaling:
+  enabled: false
+  minReplicas: 1
+  maxReplicas: 5
+  targetCPUUtilizationPercentage: 80
+  # targetMemoryUtilizationPercentage: 80
+
+# 存活探针
+livenessProbe:
+  enabled: true
+  path: /healthz
+  port: http
+  initialDelaySeconds: 10
+  periodSeconds: 30
+  failureThreshold: 3
+
+# 就绪探针
+readinessProbe:
+  enabled: true
+  path: /healthz
+  port: http
+  initialDelaySeconds: 5
+  periodSeconds: 10
+  failureThreshold: 3
+
+# 节点选择器
+nodeSelector: {}
+
+# 容忍度
+tolerations: []
+
+# 亲和性
+affinity: {}
+
+# pod 注释
+podAnnotations: {}
+
+# pod 安全上下文（Gotenberg 镜像默认用户 UID/GID 为 1001）
+podSecurityContext:
+  fsGroup: 1001
+  fsGroupChangePolicy: OnRootMismatch
+
+# 容器安全上下文
+securityContext: {}

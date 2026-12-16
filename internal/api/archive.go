@@ -61,5 +61,5 @@ func (h *Handler) handleArchiveExtract(c *gin.Context) {
 		return
 	}
 
-	c.JSON(http.StatusOK, toUploadResponse(meta))
+	c.JSON(http.StatusOK, toUploadResponse(meta, h.cfg.CtxPath))
 }

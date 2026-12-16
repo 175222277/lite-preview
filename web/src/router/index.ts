@@ -1,7 +1,15 @@
 import { createRouter, createWebHistory } from 'vue-router'
 
+declare global {
+  interface Window {
+    __CTX_PATH__?: string
+  }
+}
+
+const basePath = (typeof window !== 'undefined' ? window.__CTX_PATH__ : '') || '/'
+
 const router = createRouter({
-  history: createWebHistory(),
+  history: createWebHistory(basePath),
   routes: [
     {
       path: '/',

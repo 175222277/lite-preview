@@ -10,6 +10,7 @@ import (
 // Config holds all runtime settings loaded from environment variables.
 type Config struct {
 	Port                 string
+	CtxPath              string
 	GotenbergURL         string
 	GotenbergTimeout     time.Duration
 	CacheDir             string
@@ -35,6 +36,7 @@ func Load() *Config {
 	timeout := getEnvDuration("GOTENBERG_TIMEOUT", getEnvDuration("API_TIMEOUT", 60*time.Second))
 	return &Config{
 		Port:                 getEnv("PREVIEW_PORT", "8080"),
+		CtxPath:              normalizeCtxPath(getEnv("CTX_PATH", "")),
 		GotenbergURL:         strings.TrimRight(getEnv("GOTENBERG_URL", "http://127.0.0.1:3000"), "/"),
 		GotenbergTimeout:     timeout,
 		CacheDir:             getEnv("CACHE_DIR", "/data/cache"),
@@ -82,6 +84,18 @@ func (c *Config) CacheMaxBytes() int64 {
 		return 2048 * 1024 * 1024
 	}
 	return c.CacheMaxSizeMB * 1024 * 1024
+}
+
+func normalizeCtxPath(v string) string {
+	v = strings.TrimSpace(v)
+	v = strings.TrimRight(v, "/")
+	if v == "" {
+		return ""
+	}
+	if !strings.HasPrefix(v, "/") {
+		v = "/" + v
+	}
+	return v
 }
 
 func getEnv(key, fallback string) string {

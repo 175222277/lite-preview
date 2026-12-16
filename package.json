@@ -1,0 +1,12 @@
+{
+  "name": "lite-preview",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "dev": "pnpm --dir web dev",
+    "build-web": "pnpm --dir web install --frozen-lockfile && pnpm --dir web build",
+    "typecheck": "pnpm --dir web typecheck",
+    "buildx": "bash scripts/buildx.sh internal",
+    "buildx:load": "bash scripts/buildx.sh load"
+  }
+}

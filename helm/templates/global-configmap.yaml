@@ -1,0 +1,26 @@
+{{/* 该模板自动将 environment/global.yaml 中的 global_env 转换为平铺的环境变量格式。
+*/}}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  # 统一名称，方便业务 Chart 通过 envFrom 引用
+  name: {{ include "common.globalConfigmap.name" . }}
+  annotations:
+    # 设置同步波次，确保配置先于 Pod 创建
+    argocd.argoproj.io/sync-wave: "-1"
+data:
+  {{- /* 遍历 environment/global.yaml 里的 global_env 根节点 */ -}}
+  {{- range $key, $val := .Values.global_env }}
+
+    {{- /* 1. 处理一级直接变量  */ -}}
+    {{- if kindOf $val | ne "map" }}
+  {{ $key }}: {{ $val | quote }}
+
+    {{- /* 2. 处理二级嵌套变量  */ -}}
+    {{- else }}
+      {{- range $subKey, $subVal := $val }}
+  {{ printf "%s_%s" $key $subKey }}: {{ $subVal | quote }}
+      {{- end }}
+    {{- end }}
+
+  {{- end }}

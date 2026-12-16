@@ -1,11 +1,14 @@
 package api
 
 import (
+	"bytes"
 	"context"
+	"html"
 	"io"
 	"io/fs"
 	"net/http"
 	"path"
+	"strconv"
 	"strings"
 	"time"
 
@@ -35,10 +38,15 @@ func NewRouter(cfg *config.Config, svc *service.PreviewService) *gin.Engine {
 	// Health check (checks Go + internal Gotenberg)
 	r.GET("/healthz", h.handleHealthz)
 
-	// kkFileView compatible URL entry
-	r.GET("/onlinePreview", authMW, h.handleOnlinePreview)
+	base := r.Group(cfg.CtxPath)
+	if cfg.CtxPath != "" {
+		base.GET("/healthz", h.handleHealthz)
+	}
 
-	v1 := r.Group("/api/v1")
+	// kkFileView compatible URL entry
+	base.GET("/onlinePreview", authMW, h.handleOnlinePreview)
+
+	v1 := base.Group("/api/v1")
 	{
 		v1.GET("/config", h.handlePublicConfig)
 		v1.POST("/upload", authMW, h.handleUpload)
@@ -50,7 +58,7 @@ func NewRouter(cfg *config.Config, svc *service.PreviewService) *gin.Engine {
 	}
 
 	// Serve embedded Vue 3 SPA with History API fallback
-	mountSPA(r)
+	mountSPA(r, cfg.CtxPath)
 
 	return r
 }
@@ -97,7 +105,7 @@ func securityHeadersMiddleware(corsOrigin string) gin.HandlerFunc {
 	}
 }
 
-func mountSPA(r *gin.Engine) {
+func mountSPA(r *gin.Engine, ctxPath string) {
 	sub, err := distFS()
 	if err != nil {
 		return
@@ -106,6 +114,17 @@ func mountSPA(r *gin.Engine) {
 
 	r.NoRoute(func(c *gin.Context) {
 		reqPath := c.Request.URL.Path
+		if ctxPath != "" {
+			if reqPath != ctxPath && !strings.HasPrefix(reqPath, ctxPath+"/") {
+				c.Status(http.StatusNotFound)
+				return
+			}
+			reqPath = strings.TrimPrefix(reqPath, ctxPath)
+			if reqPath == "" {
+				reqPath = "/"
+			}
+		}
+
 		if strings.HasPrefix(reqPath, "/api/") {
 			c.JSON(http.StatusNotFound, gin.H{"error": "api endpoint not found"})
 			return
@@ -121,7 +140,11 @@ func mountSPA(r *gin.Engine) {
 					if strings.HasPrefix(clean, "assets/") {
 						c.Header("Cache-Control", "public, max-age=31536000, immutable")
 					}
-					fileServer.ServeHTTP(c.Writer, c.Request)
+					req := c.Request.Clone(c.Request.Context())
+					u := *c.Request.URL
+					u.Path = "/" + clean
+					req.URL = &u
+					fileServer.ServeHTTP(c.Writer, req)
 					return
 				}
 			}
@@ -139,6 +162,8 @@ func mountSPA(r *gin.Engine) {
 			c.Status(http.StatusInternalServerError)
 			return
 		}
+		inject := `<base href="` + html.EscapeString(ctxPath+"/") + `"><script>window.__CTX_PATH__=` + strconv.Quote(ctxPath) + `;</script>`
+		data = bytes.Replace(data, []byte("</head>"), []byte(inject+"</head>"), 1)
 		c.Header("Cache-Control", "no-cache")
 		c.Data(http.StatusOK, "text/html; charset=utf-8", data)
 	})

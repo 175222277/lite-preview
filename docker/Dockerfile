@@ -1,23 +1,38 @@
+ARG NODE_IMAGE=node:24.14.1-slim
+ARG GO_IMAGE=golang:1.27.4
+ARG RUNTIME_IMAGE=gotenberg/gotenberg:9-libreoffice
+
 # Stage 1: Build Vue 3 + Vite SPA
-FROM node:22-slim AS web-builder
+FROM --platform=$BUILDPLATFORM ${NODE_IMAGE} AS web-builder
 WORKDIR /src/web
 COPY web/package.json web/pnpm-lock.yaml ./
-RUN corepack enable && pnpm install --frozen-lockfile
+ARG NPM_REGISTRY=https://registry.npmjs.org
+ENV npm_config_registry=${NPM_REGISTRY} COREPACK_NPM_REGISTRY=${NPM_REGISTRY}
+RUN --mount=type=cache,target=/root/.local/share/pnpm/store \
+    corepack enable && pnpm install --frozen-lockfile
 COPY web/ ./
 RUN pnpm build
 
 # Stage 2: Build Go single binary with embedded SPA (//go:embed all:dist)
-FROM golang:1.26 AS go-builder
+FROM --platform=$BUILDPLATFORM ${GO_IMAGE} AS go-builder
 WORKDIR /src
+ARG GOPROXY=https://proxy.golang.org,direct
+ENV GOPROXY=${GOPROXY} GOTOOLCHAIN=local
 COPY go.mod go.sum ./
-RUN go mod download
+RUN --mount=type=cache,target=/go/pkg/mod go mod download
 COPY cmd/ ./cmd/
 COPY internal/ ./internal/
 COPY --from=web-builder /src/internal/api/dist ./internal/api/dist
-RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/preview-server ./cmd/server
+ARG TARGETOS
+ARG TARGETARCH
+RUN --mount=type=cache,target=/go/pkg/mod \
+    --mount=type=cache,target=/root/.cache/go-build \
+    CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -mod=readonly -trimpath -buildvcs=false -ldflags="-s -w" -o /out/preview-server ./cmd/server
 
 # Stage 3: Single lightweight image based on Gotenberg 9 LibreOffice variant
-FROM gotenberg/gotenberg:9-libreoffice
+FROM ${RUNTIME_IMAGE}
+ARG VCS_REF=unknown
+LABEL org.opencontainers.image.title="LitePreview" org.opencontainers.image.revision="${VCS_REF}"
 
 USER root
 RUN apt-get update && \

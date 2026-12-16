@@ -48,8 +48,17 @@ export interface PublicConfig {
   enableDwgPlugin: boolean
 }
 
+export function getCtxPath(): string {
+  if (typeof window === 'undefined') return ''
+  return (window.__CTX_PATH__ || '').replace(/\/+$/, '')
+}
+
+export function apiUrl(path: string): string {
+  return `${getCtxPath()}${path}`
+}
+
 export function getRawFileUrl(id: string, download = false): string {
-  return `/api/v1/file/${encodeURIComponent(id)}/raw${download ? '?download=1' : ''}`
+  return apiUrl(`/api/v1/file/${encodeURIComponent(id)}/raw${download ? '?download=1' : ''}`)
 }
 
 export function getPdfFileUrl(
@@ -61,11 +70,11 @@ export function getPdfFileUrl(
   if (opts?.password) params.set('password', opts.password)
   if (opts?.watermark) params.set('watermark', opts.watermark)
   const qs = params.toString()
-  return `/api/v1/file/${encodeURIComponent(id)}/pdf${qs ? `?${qs}` : ''}`
+  return apiUrl(`/api/v1/file/${encodeURIComponent(id)}/pdf${qs ? `?${qs}` : ''}`)
 }
 
 export async function fetchPublicConfig(): Promise<PublicConfig> {
-  const res = await fetch('/api/v1/config')
+  const res = await fetch(apiUrl('/api/v1/config'))
   if (!res.ok) {
     return { enableUploadUi: true, maxUploadSizeMb: 50, enableDwgPlugin: false }
   }
@@ -87,7 +96,7 @@ export async function uploadFile(
     headers['X-API-Key'] = opts.apiKey
   }
 
-  const res = await fetch('/api/v1/upload', {
+  const res = await fetch(apiUrl('/api/v1/upload'), {
     method: 'POST',
     headers,
     body: form,
@@ -100,7 +109,7 @@ export async function uploadFile(
 }
 
 export async function fetchFileMeta(id: string): Promise<FileMeta> {
-  const res = await fetch(`/api/v1/preview/${encodeURIComponent(id)}/meta`)
+  const res = await fetch(apiUrl(`/api/v1/preview/${encodeURIComponent(id)}/meta`))
   const data = await res.json().catch(() => ({}))
   if (!res.ok) {
     throw new Error(data.error || `加载文件信息失败 (HTTP ${res.status})`)
@@ -109,7 +118,7 @@ export async function fetchFileMeta(id: string): Promise<FileMeta> {
 }
 
 export async function fetchArchiveTree(id: string): Promise<ArchiveNode[]> {
-  const res = await fetch(`/api/v1/archive/${encodeURIComponent(id)}/tree`)
+  const res = await fetch(apiUrl(`/api/v1/archive/${encodeURIComponent(id)}/tree`))
   const data = await res.json().catch(() => ({}))
   if (!res.ok) {
     throw new Error(data.error || `读取压缩包目录失败 (HTTP ${res.status})`)
@@ -118,7 +127,7 @@ export async function fetchArchiveTree(id: string): Promise<ArchiveNode[]> {
 }
 
 export async function extractArchiveEntry(id: string, path: string): Promise<FileMeta> {
-  const res = await fetch(`/api/v1/archive/${encodeURIComponent(id)}/extract`, {
+  const res = await fetch(apiUrl(`/api/v1/archive/${encodeURIComponent(id)}/extract`), {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ path }),
