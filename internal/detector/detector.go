@@ -83,7 +83,7 @@ var codeExts = map[string]bool{
 	".sql": true, ".go": true, ".java": true, ".kt": true,
 	".py": true, ".js": true, ".mjs": true, ".cjs": true,
 	".ts": true, ".tsx": true, ".jsx": true, ".vue": true,
-	".html": true, ".htm": true, ".css": true, ".scss": true, ".less": true,
+	".css": true, ".scss": true, ".less": true,
 	".sh": true, ".bash": true, ".zsh": true, ".ps1": true,
 	".c": true, ".h": true, ".cpp": true, ".hpp": true, ".cc": true,
 	".rs": true, ".rb": true, ".php": true, ".swift": true,
@@ -193,6 +193,8 @@ func (d *Detector) classify(filePath, filename, mimeStr string, mtype *mimetype.
 		return Result{MIME: mimeStr, Mode: model.ModeExcel, CanConvertPDF: true}
 	case ext == ".svg":
 		return Result{MIME: "image/svg+xml", Mode: model.ModeSVG}
+	case ext == ".html" || ext == ".htm" || (ext == "" && mimeStr == "text/html"):
+		return Result{MIME: "text/html; charset=utf-8", Mode: model.ModeHTML}
 	case ext == ".tif" || ext == ".tiff":
 		return Result{MIME: mimeStr, Mode: model.ModeTIFF}
 	case ext == ".psd":

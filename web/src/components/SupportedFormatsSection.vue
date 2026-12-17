@@ -68,7 +68,7 @@ const categories = computed<FormatCategory[]>(() => [
     id: 'code-text',
     title: '代码 / 文本',
     badge: '语法高亮 + 任意 text/*',
-    note: '除下列扩展名外，所有可识别为 text/* 的纯文本文件均支持代码高亮预览',
+    note: 'html / htm 默认沙箱网页渲染并支持一键切换源码；其余文本文件支持代码高亮预览',
     formats: [
       'md', 'markdown', 'txt', 'log', 'json', 'jsonl', 'xml', 'yaml', 'yml', 'toml',
       'ini', 'conf', 'cfg', 'env', 'sql', 'go', 'java', 'kt', 'py', 'js', 'mjs', 'cjs',

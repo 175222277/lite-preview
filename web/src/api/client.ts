@@ -10,6 +10,7 @@ export type PreviewMode =
   | 'psd'
   | 'heic'
   | 'svg'
+  | 'html'
   | 'code'
   | 'markdown'
   | 'archive'

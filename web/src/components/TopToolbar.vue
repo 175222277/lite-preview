@@ -1,11 +1,12 @@
 <script setup lang="ts">
-import { ArrowLeft, Download, FileText, FileSpreadsheet } from 'lucide-vue-next'
+import { ArrowLeft, Code, Download, FileText, FileSpreadsheet, Globe } from 'lucide-vue-next'
 import { formatBytes, getRawFileUrl, type FileMeta } from '@/api/client'
 
 defineProps<{
   meta: FileMeta
   excelAsPdf?: boolean
   docxAsPdf?: boolean
+  htmlAsCode?: boolean
   showBack?: boolean
 }>()
 
@@ -13,6 +14,7 @@ const emit = defineEmits<{
   (e: 'back'): void
   (e: 'toggle-excel-pdf'): void
   (e: 'toggle-docx-pdf'): void
+  (e: 'toggle-html-code'): void
 }>()
 </script>
 
@@ -60,6 +62,16 @@ const emit = defineEmits<{
       >
         <FileText class="w-4 h-4" />
         <span>{{ docxAsPdf ? '切换极速原生视图' : '切换版式 PDF 视图' }}</span>
+      </button>
+
+      <button
+        v-if="meta.mode === 'html'"
+        type="button"
+        class="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100 cursor-pointer"
+        @click="emit('toggle-html-code')"
+      >
+        <component :is="htmlAsCode ? Globe : Code" class="w-4 h-4" />
+        <span>{{ htmlAsCode ? '切换网页预览' : '切换源码视图' }}</span>
       </button>
 
       <a

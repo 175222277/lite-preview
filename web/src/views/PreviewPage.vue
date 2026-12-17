@@ -20,6 +20,7 @@ const loading = ref(true)
 const errorMsg = ref('')
 const excelAsPdf = ref(false)
 const docxAsPdf = ref(false)
+const htmlAsCode = ref(false)
 const forcePdfFallback = ref(false)
 
 const useSinglePageExcelPdf = computed(() => {
@@ -40,6 +41,9 @@ const activeRenderer = computed(() => {
   if (meta.value.mode === 'psd' && forcePdfFallback.value) {
     return resolveRenderer('office_pdf')
   }
+  if (meta.value.mode === 'html' && htmlAsCode.value) {
+    return resolveRenderer('code')
+  }
   return resolveRenderer(meta.value.mode)
 })
 
@@ -49,6 +53,7 @@ async function loadMeta() {
   errorMsg.value = ''
   excelAsPdf.value = false
   docxAsPdf.value = false
+  htmlAsCode.value = false
   forcePdfFallback.value = false
   try {
     meta.value = await fetchFileMeta(effectiveId.value)
@@ -71,9 +76,11 @@ watch(effectiveId, loadMeta)
       :meta="meta"
       :excel-as-pdf="excelAsPdf"
       :docx-as-pdf="docxAsPdf || forcePdfFallback"
+      :html-as-code="htmlAsCode"
       :show-back="false"
       @toggle-excel-pdf="excelAsPdf = !excelAsPdf"
       @toggle-docx-pdf="docxAsPdf = !(docxAsPdf || forcePdfFallback); forcePdfFallback = false"
+      @toggle-html-code="htmlAsCode = !htmlAsCode"
     />
 
     <main class="flex-1 min-h-0 relative overflow-hidden">
@@ -100,6 +107,7 @@ watch(effectiveId, loadMeta)
           :single-page="useSinglePageExcelPdf"
           :use-pdf-endpoint="meta.mode === 'office_pdf' || (meta.mode === 'excel' && excelAsPdf) || (meta.mode === 'docx' && (docxAsPdf || forcePdfFallback)) || (meta.mode === 'psd' && forcePdfFallback)"
           @fallback-pdf="forcePdfFallback = true"
+          @fallback-code="htmlAsCode = true"
         />
         <template #fallback>
           <div class="h-full flex items-center justify-center text-sm text-slate-500">

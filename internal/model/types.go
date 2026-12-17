@@ -15,6 +15,7 @@ const (
 	ModePSD         PreviewMode = "psd"
 	ModeHEIC        PreviewMode = "heic"
 	ModeSVG         PreviewMode = "svg"
+	ModeHTML        PreviewMode = "html"
 	ModeCode        PreviewMode = "code"
 	ModeMarkdown    PreviewMode = "markdown"
 	ModeArchive     PreviewMode = "archive"

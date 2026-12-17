@@ -87,9 +87,21 @@ func TestDetectorZipSubtypesAndSecurity(t *testing.T) {
 		t.Fatalf("expected ModeDocx with CanConvertPDF=true, got mode=%s canConvert=%v mime=%s", res.Mode, res.CanConvertPDF, res.MIME)
 	}
 
-	// 7. Markdown & Code & DXF
+	// 7. Markdown & HTML & Code & DXF
 	if res := det.DetectBytes([]byte("# Title\nHello"), "README.md"); res.Mode != model.ModeMarkdown {
 		t.Fatalf("expected ModeMarkdown, got %s", res.Mode)
+	}
+	if res := det.DetectBytes([]byte("<!DOCTYPE html><html><body><h1>Hi</h1></body></html>"), "page.html"); res.Mode != model.ModeHTML {
+		t.Fatalf("expected ModeHTML for .html, got %s", res.Mode)
+	}
+	if res := det.DetectBytes([]byte("<h1>Fragment</h1>"), "snippet.htm"); res.Mode != model.ModeHTML {
+		t.Fatalf("expected ModeHTML for .htm fragment, got %s", res.Mode)
+	}
+	if res := det.DetectBytes([]byte("<!DOCTYPE html><html><body>Hi</body></html>"), "index"); res.Mode != model.ModeHTML {
+		t.Fatalf("expected ModeHTML for extensionless text/html, got %s (mime=%s)", res.Mode, res.MIME)
+	}
+	if res := det.DetectBytes([]byte("<html>not html mode</html>"), "notes.txt"); res.Mode != model.ModeCode {
+		t.Fatalf("expected ModeCode for .txt even with HTML content, got %s", res.Mode)
 	}
 	if res := det.DetectBytes([]byte("package main\nfunc main(){}"), "main.go"); res.Mode != model.ModeCode {
 		t.Fatalf("expected ModeCode, got %s", res.Mode)

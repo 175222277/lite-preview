@@ -11,6 +11,7 @@ export const rendererRegistry: Record<PreviewMode, () => Promise<Component>> = {
   psd: () => import('@/components/renderers/SpecialImageViewer.vue'),
   heic: () => import('@/components/renderers/SpecialImageViewer.vue'),
   svg: () => import('@/components/renderers/SandboxFrameViewer.vue'),
+  html: () => import('@/components/renderers/HtmlViewer.vue'),
   code: () => import('@/components/renderers/CodeViewer.vue'),
   markdown: () => import('@/components/renderers/MarkdownViewer.vue'),
   archive: () => import('@/components/renderers/ArchiveViewer.vue'),
