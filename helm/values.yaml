@@ -21,7 +21,7 @@ ingress:
   className: "nginx"
   annotations:
     nginx.ingress.kubernetes.io/x-forwarded-prefix: "/lite-preview"
-    nginx.ingress.kubernetes.io/proxy-body-size: "300m"
+    nginx.ingress.kubernetes.io/proxy-body-size: "1024m"
     nginx.ingress.kubernetes.io/proxy-read-timeout: "180"
     nginx.ingress.kubernetes.io/proxy-send-timeout: "180"
     nginx.ingress.kubernetes.io/proxy-request-buffering: "off"
@@ -69,10 +69,10 @@ environment:
     value: "10m"
   # 单次上传文件大小上限（MB）
   - name: MAX_UPLOAD_SIZE_MB
-    value: "300"
+    value: "1024"
   # Gotenberg 接收文件体积上限与转换超时
   - name: API_BODY_LIMIT
-    value: "300MB"
+    value: "1024MB"
   - name: API_TIMEOUT
     value: "180s"
   - name: GOTENBERG_TIMEOUT
@@ -89,7 +89,7 @@ environment:
     value: "1024"
   # 是否允许通过 /onlinePreview 拉取远程 URL
   - name: ENABLE_URL_FETCH
-    value: "false"
+    value: "true"
   # 允许拉取的远程域名白名单（逗号分隔）
   - name: URL_ALLOW_HOSTS
     value: ""

@@ -10,7 +10,7 @@ type NavTab = 'preview' | 'docs'
 
 const router = useRouter()
 const activeTab = ref<NavTab>('preview')
-const config = ref<PublicConfig>({ enableUploadUi: true, maxUploadSizeMb: 300, enableDwgPlugin: false })
+const config = ref<PublicConfig>({ enableUploadUi: true, maxUploadSizeMb: 1024, enableDwgPlugin: false })
 const dragging = ref(false)
 const uploading = ref(false)
 const uploadProgress = ref<UploadProgress | null>(null)

@@ -43,7 +43,7 @@ func Load() *Config {
 		CacheTTL:             getEnvDuration("CACHE_TTL", 72*time.Hour),
 		CacheMaxSizeMB:       getEnvInt64("CACHE_MAX_SIZE_MB", 12288),
 		CacheCleanupInterval: getEnvDuration("CACHE_CLEANUP_INTERVAL", 10*time.Minute),
-		MaxUploadSizeMB:      getEnvInt64("MAX_UPLOAD_SIZE_MB", 300),
+		MaxUploadSizeMB:      getEnvInt64("MAX_UPLOAD_SIZE_MB", 1024),
 		ConvertConcurrency:   int(getEnvInt64("CONVERT_CONCURRENCY", 2)),
 		MaxArchiveEntries:    int(getEnvInt64("MAX_ARCHIVE_ENTRIES", 2000)),
 		MaxArchiveEntryMB:    getEnvInt64("MAX_ARCHIVE_ENTRY_SIZE_MB", 300),
@@ -60,7 +60,7 @@ func Load() *Config {
 
 func (c *Config) MaxUploadBytes() int64 {
 	if c.MaxUploadSizeMB <= 0 {
-		return 300 * 1024 * 1024
+		return 1024 * 1024 * 1024
 	}
 	return c.MaxUploadSizeMB * 1024 * 1024
 }

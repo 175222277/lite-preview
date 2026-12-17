@@ -39,8 +39,26 @@ interface EndpointDoc {
   curl: (baseUrl: string) => string
 }
 
+interface PrimaryMethodDoc {
+  id: 'onlinePreview' | 'upload'
+  tabLabel: string
+  method: 'GET' | 'POST'
+  path: string
+  summary: string
+  notes: string[]
+  inputs: ParamDoc[]
+  outputs?: ReturnFieldDoc[]
+  outputTitle: string
+  outputExample: string
+  exampleTitle: string
+  exampleCode: string
+  copyExampleLabel: string
+  errors: ErrorDoc[]
+}
+
+const activePrimaryId = ref<'onlinePreview' | 'upload'>('onlinePreview')
 const showMore = ref(false)
-const activeExtraId = ref('onlinePreview')
+const activeExtraId = ref('meta')
 const copiedKey = ref<string | null>(null)
 
 const baseUrl = computed(() => {
@@ -48,42 +66,105 @@ const baseUrl = computed(() => {
   return `${window.location.origin}${getCtxPath()}`
 })
 
-const uploadInputs = computed<ParamDoc[]>(() => [
-  {
-    name: 'file',
-    in: 'FormData',
-    type: 'File',
-    required: true,
-    desc: `待预览文件二进制流（当前上限 ${props.maxUploadSizeMb} MB）`,
-  },
-  {
-    name: 'watermark',
-    in: 'FormData',
-    type: 'string',
-    required: false,
-    desc: '可选水印文本（也支持通过 Query 参数 ?watermark= 传入）',
-  },
-  {
-    name: 'X-API-Key',
-    in: 'Header',
-    type: 'string',
-    required: false,
-    desc: '仅当服务端配置 API_SECRET 时必填（也支持 X-Timestamp + X-Signature HMAC 签名）',
-  },
-])
+const primaryMethods = computed<PrimaryMethodDoc[]>(() => {
+  const base = baseUrl.value
+  const ctxPath = getCtxPath()
+  const directExampleUrl = `${base}/onlinePreview?url=https%3A%2F%2Fexample.com%2Fdemo.pdf`
 
-const uploadOutputs: ReturnFieldDoc[] = [
-  { name: 'id', type: 'string', desc: '文件会话唯一 ID' },
-  { name: 'filename', type: 'string', desc: '识别后的文件名' },
-  { name: 'size', type: 'number', desc: '文件大小（字节）' },
-  { name: 'mime', type: 'string', desc: '识别出的 MIME 类型' },
-  { name: 'mode', type: 'string', desc: '前端渲染模式（如 pdf、docx、excel、image、archive、code 等）' },
-  { name: 'canConvertPdf', type: 'boolean', desc: '是否支持按需转 PDF' },
-  { name: 'watermark', type: 'string', desc: '生效的水印文本（未传时省略）' },
-  { name: 'previewUrl', type: 'string', desc: '前端预览页路径，直接跳转或嵌入 iframe 即可打开预览' },
-]
-
-const uploadOutputExample = computed(() => `{
+  return [
+    {
+      id: 'onlinePreview',
+      tabLabel: '方式一：URL 直连预览',
+      method: 'GET',
+      path: '/onlinePreview',
+      summary:
+        '兼容 kkFileView 协议的免对接直连入口：直接在浏览器打开或嵌入 iframe，服务端拉取远程文件并落盘去重后，自动 302 重定向到前端预览页 /view/:id。',
+      notes: [
+        '前置配置：服务端需设置 ENABLE_URL_FETCH=true；生产环境建议配置 URL_ALLOW_HOSTS 限制可拉取的域名（内置 SSRF 防护默认拦截内网/回环 IP）。',
+        '缓存机制：文件落盘后与上传接口共享 SHA-256 去重、转换 PDF 缓存及浏览器 HTTP 强缓存；但每次访问 /onlinePreview 仍会回源拉取最新内容。',
+      ],
+      inputs: [
+        {
+          name: 'url',
+          in: 'Query',
+          type: 'string',
+          required: true,
+          desc: '目标文件 URL，支持 URL 编码后的明文 http(s):// 或 Base64 / URL-Safe Base64 编码',
+        },
+        {
+          name: 'watermark',
+          in: 'Query',
+          type: 'string',
+          required: false,
+          desc: '可选水印文本',
+        },
+        {
+          name: 'api_key',
+          in: 'Query',
+          type: 'string',
+          required: false,
+          desc: '仅当服务端配置 API_SECRET 时必填；支持 Query 传 api_key 或 ts + sig（也支持 Header）',
+        },
+      ],
+      outputTitle: '302 Found · 重定向响应头',
+      outputExample: `HTTP/1.1 302 Found\nLocation: ${ctxPath}/view/8f3c2a1b9e0d...`,
+      exampleTitle: '浏览器直连 / cURL 示例',
+      exampleCode: `# 1. 浏览器直接打开或用于 <iframe src="...">\n${directExampleUrl}\n\n# 2. cURL 调试查看 302 重定向（加 -L 可跟随跳转到预览页）\ncurl -i "${directExampleUrl}"`,
+      copyExampleLabel: '复制示例',
+      errors: [
+        { status: '400', desc: '缺少 url 参数或 URL 格式非法' },
+        { status: '401', desc: '未提供有效的 api_key 或 HMAC 签名' },
+        { status: '403', desc: '未开启 ENABLE_URL_FETCH、域名不在白名单或命中 SSRF 内网拦截' },
+        { status: '413', desc: `远程文件体积超过服务端上限 (${props.maxUploadSizeMb} MB)` },
+        { status: '502', desc: '拉取远程文件失败或超时' },
+      ],
+    },
+    {
+      id: 'upload',
+      tabLabel: '方式二：文件上传预览',
+      method: 'POST',
+      path: '/api/v1/upload',
+      summary:
+        '通过 multipart/form-data 流式上传文件，返回元数据与预览地址 previewUrl，适合内网文件、带鉴权的文件或前端直传场景。',
+      notes: [
+        '秒传与预热：前端上传前可先调 POST /api/v1/upload/check（传 sha256、size、filename）实现秒传去重；对于 .doc / .ppt / .pptx 会自动异步预热 PDF 转换。',
+        '内网安全：若待预览文件位于内网（如 10.x / 192.168.x）且受限于 SSRF 策略无法通过 URL 直连拉取，请使用本接口由调用方主动推送文件流。',
+      ],
+      inputs: [
+        {
+          name: 'file',
+          in: 'FormData',
+          type: 'File',
+          required: true,
+          desc: `待预览文件二进制流（当前上限 ${props.maxUploadSizeMb} MB）`,
+        },
+        {
+          name: 'watermark',
+          in: 'FormData',
+          type: 'string',
+          required: false,
+          desc: '可选水印文本（也支持通过 Query 参数 ?watermark= 传入）',
+        },
+        {
+          name: 'X-API-Key',
+          in: 'Header',
+          type: 'string',
+          required: false,
+          desc: '仅当服务端配置 API_SECRET 时必填（也支持 X-Timestamp + X-Signature HMAC 签名）',
+        },
+      ],
+      outputs: [
+        { name: 'id', type: 'string', desc: '文件会话唯一 ID' },
+        { name: 'filename', type: 'string', desc: '识别后的文件名' },
+        { name: 'size', type: 'number', desc: '文件大小（字节）' },
+        { name: 'mime', type: 'string', desc: '识别出的 MIME 类型' },
+        { name: 'mode', type: 'string', desc: '前端渲染模式（如 pdf、docx、excel、image、archive、code 等）' },
+        { name: 'canConvertPdf', type: 'boolean', desc: '是否支持按需转 PDF' },
+        { name: 'watermark', type: 'string', desc: '生效的水印文本（未传时省略）' },
+        { name: 'previewUrl', type: 'string', desc: '前端预览页路径，直接跳转或嵌入 iframe 即可打开预览' },
+      ],
+      outputTitle: '200 OK · application/json',
+      outputExample: `{
   "id": "8f3c2a1b9e0d...",
   "filename": "report.docx",
   "size": 102400,
@@ -91,44 +172,25 @@ const uploadOutputExample = computed(() => `{
   "mode": "docx",
   "canConvertPdf": true,
   "watermark": "内部资料",
-  "previewUrl": "${getCtxPath()}/view/8f3c2a1b9e0d..."
-}`)
+  "previewUrl": "${ctxPath}/view/8f3c2a1b9e0d..."
+}`,
+      exampleTitle: '调用示例 (cURL)',
+      exampleCode: `curl -X POST "${base}/api/v1/upload" \\\n  -F "file=@./report.docx" \\\n  -F "watermark=内部资料"`,
+      copyExampleLabel: '复制命令',
+      errors: [
+        { status: '400', desc: 'Content-Type 非 multipart/form-data 或缺少 file 字段' },
+        { status: '401', desc: '未提供有效的 X-API-Key 或 HMAC 签名' },
+        { status: '413', desc: `文件体积超过服务端上限 (${props.maxUploadSizeMb} MB)` },
+      ],
+    },
+  ]
+})
 
-const uploadErrors = computed<ErrorDoc[]>(() => [
-  { status: '400', desc: 'Content-Type 非 multipart/form-data 或缺少 file 字段' },
-  { status: '401', desc: '未提供有效的 X-API-Key 或 HMAC 签名' },
-  { status: '413', desc: `文件体积超过服务端上限 (${props.maxUploadSizeMb} MB)` },
-])
-
-const uploadCurl = computed(() => {
-  const base = baseUrl.value
-  return `curl -X POST "${base}/api/v1/upload" \\\n  -F "file=@./report.docx" \\\n  -F "watermark=内部资料"`
+const activePrimaryMethod = computed(() => {
+  return primaryMethods.value.find((m) => m.id === activePrimaryId.value) || primaryMethods.value[0]
 })
 
 const extraEndpoints = computed<EndpointDoc[]>(() => [
-  {
-    id: 'onlinePreview',
-    method: 'GET',
-    path: '/onlinePreview',
-    label: 'URL 直连预览',
-    summary: '兼容 kkFileView 协议的 URL 预览入口：服务端拉取远程文件后 302 重定向到前端预览页 /view/:id。',
-    inputs: [
-      { name: 'url', in: 'Query', type: 'string', required: true, desc: '目标文件 URL，支持明文 http(s):// 或 Base64 / URL-Safe Base64 编码' },
-      { name: 'watermark', in: 'Query', type: 'string', required: false, desc: '可选水印文本' },
-      { name: 'api_key', in: 'Query', type: 'string', required: false, desc: '启用 API_SECRET 时可通过 Query 传 api_key 或 ts + sig（也支持 Header）' },
-    ],
-    outputTitle: '302 Found · 重定向响应头',
-    outputExample: `HTTP/1.1 302 Found\nLocation: ${getCtxPath()}/view/8f3c2a1b9e0d...`,
-    errors: [
-      { status: '400', desc: '缺少 url 参数或 URL 格式非法' },
-      { status: '401', desc: '鉴权失败' },
-      { status: '403', desc: '服务端已禁用远程 URL 拉取，或命中 SSRF 内网拦截策略' },
-      { status: '413', desc: `远程文件超出大小上限 (${props.maxUploadSizeMb} MB)` },
-      { status: '502', desc: '拉取远程文件失败' },
-    ],
-    curl: (base) =>
-      `curl -i "${base}/onlinePreview?url=https%3A%2F%2Fexample.com%2Fdemo.pdf"`,
-  },
   {
     id: 'meta',
     method: 'GET',
@@ -282,126 +344,176 @@ async function copyText(key: string, text: string) {
 
 <template>
   <div class="space-y-4">
-    <!-- Primary Endpoint: Upload & Preview -->
-    <section class="rounded-xl border border-slate-200 bg-white p-5 sm:p-6 shadow-xs space-y-5">
-      <div class="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-slate-100">
-        <div class="space-y-1 min-w-0">
-          <div class="flex flex-wrap items-center gap-2">
-            <span class="rounded bg-blue-100 px-2 py-0.5 text-xs font-bold text-blue-800">POST</span>
-            <code class="font-mono text-sm font-semibold text-slate-900 break-all">
-              {{ baseUrl }}/api/v1/upload
-            </code>
+    <!-- Primary Preview Integration Tabs: URL Direct Preview (default) & Upload Preview -->
+    <section class="rounded-xl border border-slate-200 bg-white shadow-xs overflow-hidden">
+      <!-- Tab Bar -->
+      <div class="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 bg-slate-50/80 px-5 py-3">
+        <div class="inline-flex flex-wrap items-center gap-1 rounded-lg bg-slate-200/70 p-1" role="tablist" aria-label="预览接入方式">
+          <button
+            v-for="item in primaryMethods"
+            :key="item.id"
+            type="button"
+            role="tab"
+            :aria-selected="activePrimaryId === item.id"
+            class="inline-flex items-center gap-2 rounded-md px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer"
+            :class="
+              activePrimaryId === item.id
+                ? 'bg-white text-slate-900 shadow-xs'
+                : 'text-slate-600 hover:text-slate-900'
+            "
+            @click="activePrimaryId = item.id"
+          >
+            <span
+              class="rounded px-1.5 py-0.5 text-[10px] font-bold leading-none"
+              :class="item.method === 'POST' ? 'bg-blue-100 text-blue-800' : 'bg-emerald-100 text-emerald-800'"
+            >
+              {{ item.method }}
+            </span>
+            <span>{{ item.tabLabel }}</span>
+          </button>
+        </div>
+
+        <span class="text-[11px] text-slate-500">
+          支持直连 URL 与流式上传两种接入方式
+        </span>
+      </div>
+
+      <!-- Active Tab Content -->
+      <div class="p-5 sm:p-6 space-y-5">
+        <div class="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-slate-100">
+          <div class="space-y-1 min-w-0">
+            <div class="flex flex-wrap items-center gap-2">
+              <span
+                class="rounded px-2 py-0.5 text-xs font-bold"
+                :class="activePrimaryMethod.method === 'POST' ? 'bg-blue-100 text-blue-800' : 'bg-emerald-100 text-emerald-800'"
+              >
+                {{ activePrimaryMethod.method }}
+              </span>
+              <code class="font-mono text-sm font-semibold text-slate-900 break-all">
+                {{ baseUrl }}{{ activePrimaryMethod.path }}
+              </code>
+            </div>
+            <p class="text-xs text-slate-600">
+              {{ activePrimaryMethod.summary }}
+            </p>
           </div>
-          <p class="text-xs text-slate-600">
-            通过 <code class="font-mono">multipart/form-data</code> 上传文件，返回元数据与预览地址 <code class="font-mono">previewUrl</code>，直接打开即可预览。
+
+          <button
+            type="button"
+            class="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer shrink-0"
+            @click="copyText(`primary-url-${activePrimaryMethod.id}`, `${baseUrl}${activePrimaryMethod.path}`)"
+          >
+            <Check v-if="copiedKey === `primary-url-${activePrimaryMethod.id}`" class="h-3.5 w-3.5 text-emerald-600" />
+            <Copy v-else class="h-3.5 w-3.5 text-slate-400" />
+            <span>{{ copiedKey === `primary-url-${activePrimaryMethod.id}` ? '已复制 URL' : '复制接口地址' }}</span>
+          </button>
+        </div>
+
+        <!-- Notes -->
+        <div v-if="activePrimaryMethod.notes.length > 0" class="rounded-lg border border-slate-200 bg-slate-50 px-3.5 py-2.5 space-y-1">
+          <p v-for="note in activePrimaryMethod.notes" :key="note" class="text-xs text-slate-600 leading-relaxed">
+            · {{ note }}
           </p>
         </div>
 
-        <button
-          type="button"
-          class="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer shrink-0"
-          @click="copyText('upload-url', `${baseUrl}/api/v1/upload`)"
-        >
-          <Check v-if="copiedKey === 'upload-url'" class="h-3.5 w-3.5 text-emerald-600" />
-          <Copy v-else class="h-3.5 w-3.5 text-slate-400" />
-          <span>{{ copiedKey === 'upload-url' ? '已复制 URL' : '复制接口地址' }}</span>
-        </button>
-      </div>
-
-      <!-- Inputs -->
-      <div class="space-y-2">
-        <h3 class="text-xs font-semibold text-slate-900">输入参数</h3>
-        <div class="overflow-x-auto rounded-lg border border-slate-200">
-          <table class="w-full text-left text-xs">
-            <thead class="bg-slate-50 text-slate-500 border-b border-slate-200">
-              <tr>
-                <th class="px-3 py-2 font-medium">参数名</th>
-                <th class="px-3 py-2 font-medium">位置</th>
-                <th class="px-3 py-2 font-medium">类型</th>
-                <th class="px-3 py-2 font-medium">必填</th>
-                <th class="px-3 py-2 font-medium">说明</th>
-              </tr>
-            </thead>
-            <tbody class="divide-y divide-slate-100 text-slate-700">
-              <tr v-for="param in uploadInputs" :key="param.name">
-                <td class="px-3 py-2 font-mono font-medium text-slate-900 whitespace-nowrap">{{ param.name }}</td>
-                <td class="px-3 py-2 whitespace-nowrap">
-                  <span class="rounded bg-slate-100 px-1.5 py-0.5 text-[11px] text-slate-600">{{ param.in }}</span>
-                </td>
-                <td class="px-3 py-2 font-mono text-slate-600 whitespace-nowrap">{{ param.type }}</td>
-                <td class="px-3 py-2 whitespace-nowrap">
-                  <span v-if="param.required" class="text-red-600 font-medium">是</span>
-                  <span v-else class="text-slate-400">否</span>
-                </td>
-                <td class="px-3 py-2 text-slate-600">{{ param.desc }}</td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
-      </div>
-
-      <!-- Outputs -->
-      <div class="space-y-2">
-        <div class="flex items-center justify-between">
-          <h3 class="text-xs font-semibold text-slate-900">返回参数</h3>
-          <span class="text-[11px] font-mono text-slate-500">200 OK · application/json</span>
-        </div>
-        <div class="overflow-x-auto rounded-lg border border-slate-200">
-          <table class="w-full text-left text-xs">
-            <thead class="bg-slate-50 text-slate-500 border-b border-slate-200">
-              <tr>
-                <th class="px-3 py-2 font-medium">字段名</th>
-                <th class="px-3 py-2 font-medium">类型</th>
-                <th class="px-3 py-2 font-medium">说明</th>
-              </tr>
-            </thead>
-            <tbody class="divide-y divide-slate-100 text-slate-700">
-              <tr v-for="field in uploadOutputs" :key="field.name">
-                <td class="px-3 py-2 font-mono font-medium text-slate-900 whitespace-nowrap">{{ field.name }}</td>
-                <td class="px-3 py-2 font-mono text-slate-600 whitespace-nowrap">{{ field.type }}</td>
-                <td class="px-3 py-2 text-slate-600">{{ field.desc }}</td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
-      </div>
-
-      <!-- Output JSON Example -->
-      <div class="space-y-2">
-        <h3 class="text-xs font-semibold text-slate-900">返回示例</h3>
-        <pre class="rounded-lg bg-slate-900 p-3 text-xs text-slate-100 overflow-x-auto leading-relaxed"><code>{{ uploadOutputExample }}</code></pre>
-      </div>
-
-      <!-- cURL Example -->
-      <div class="space-y-2">
-        <div class="flex items-center justify-between">
-          <div class="flex items-center gap-1.5 text-xs font-semibold text-slate-900">
-            <Terminal class="h-3.5 w-3.5 text-slate-500" />
-            <span>调用示例 (cURL)</span>
+        <!-- Inputs -->
+        <div class="space-y-2">
+          <h3 class="text-xs font-semibold text-slate-900">输入参数</h3>
+          <div class="overflow-x-auto rounded-lg border border-slate-200">
+            <table class="w-full text-left text-xs">
+              <thead class="bg-slate-50 text-slate-500 border-b border-slate-200">
+                <tr>
+                  <th class="px-3 py-2 font-medium">参数名</th>
+                  <th class="px-3 py-2 font-medium">位置</th>
+                  <th class="px-3 py-2 font-medium">类型</th>
+                  <th class="px-3 py-2 font-medium">必填</th>
+                  <th class="px-3 py-2 font-medium">说明</th>
+                </tr>
+              </thead>
+              <tbody class="divide-y divide-slate-100 text-slate-700">
+                <tr v-for="param in activePrimaryMethod.inputs" :key="`${param.in}-${param.name}`">
+                  <td class="px-3 py-2 font-mono font-medium text-slate-900 whitespace-nowrap">{{ param.name }}</td>
+                  <td class="px-3 py-2 whitespace-nowrap">
+                    <span class="rounded bg-slate-100 px-1.5 py-0.5 text-[11px] text-slate-600">{{ param.in }}</span>
+                  </td>
+                  <td class="px-3 py-2 font-mono text-slate-600 whitespace-nowrap">{{ param.type }}</td>
+                  <td class="px-3 py-2 whitespace-nowrap">
+                    <span v-if="param.required" class="text-red-600 font-medium">是</span>
+                    <span v-else class="text-slate-400">否</span>
+                  </td>
+                  <td class="px-3 py-2 text-slate-600">{{ param.desc }}</td>
+                </tr>
+              </tbody>
+            </table>
           </div>
-          <button
-            type="button"
-            class="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-1 text-[11px] font-medium text-slate-600 hover:bg-slate-50 cursor-pointer"
-            @click="copyText('upload-curl', uploadCurl)"
-          >
-            <Check v-if="copiedKey === 'upload-curl'" class="h-3 w-3 text-emerald-600" />
-            <Copy v-else class="h-3 w-3 text-slate-400" />
-            <span>{{ copiedKey === 'upload-curl' ? '已复制' : '复制命令' }}</span>
-          </button>
         </div>
-        <pre class="rounded-lg bg-slate-900 p-3 text-xs text-emerald-300 overflow-x-auto leading-relaxed"><code>{{ uploadCurl }}</code></pre>
-      </div>
 
-      <!-- Errors -->
-      <div class="flex flex-wrap items-center gap-2 pt-1">
-        <span class="text-xs font-medium text-slate-500">常见状态码：</span>
-        <div
-          v-for="err in uploadErrors"
-          :key="err.status"
-          class="inline-flex items-center gap-1.5 rounded-md border border-slate-200 bg-slate-50 px-2 py-1 text-[11px] text-slate-600"
-        >
-          <span class="font-mono font-semibold text-slate-900">{{ err.status }}</span>
-          <span>{{ err.desc }}</span>
+        <!-- Outputs Table (when endpoint returns structured JSON fields) -->
+        <div v-if="activePrimaryMethod.outputs && activePrimaryMethod.outputs.length > 0" class="space-y-2">
+          <div class="flex items-center justify-between">
+            <h3 class="text-xs font-semibold text-slate-900">返回参数</h3>
+            <span class="text-[11px] font-mono text-slate-500">{{ activePrimaryMethod.outputTitle }}</span>
+          </div>
+          <div class="overflow-x-auto rounded-lg border border-slate-200">
+            <table class="w-full text-left text-xs">
+              <thead class="bg-slate-50 text-slate-500 border-b border-slate-200">
+                <tr>
+                  <th class="px-3 py-2 font-medium">字段名</th>
+                  <th class="px-3 py-2 font-medium">类型</th>
+                  <th class="px-3 py-2 font-medium">说明</th>
+                </tr>
+              </thead>
+              <tbody class="divide-y divide-slate-100 text-slate-700">
+                <tr v-for="field in activePrimaryMethod.outputs" :key="field.name">
+                  <td class="px-3 py-2 font-mono font-medium text-slate-900 whitespace-nowrap">{{ field.name }}</td>
+                  <td class="px-3 py-2 font-mono text-slate-600 whitespace-nowrap">{{ field.type }}</td>
+                  <td class="px-3 py-2 text-slate-600">{{ field.desc }}</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <!-- Output Example -->
+        <div class="space-y-2">
+          <div class="flex items-center justify-between">
+            <h3 class="text-xs font-semibold text-slate-900">返回示例</h3>
+            <span class="text-[11px] font-mono text-slate-500">{{ activePrimaryMethod.outputTitle }}</span>
+          </div>
+          <pre class="rounded-lg bg-slate-900 p-3 text-xs text-slate-100 overflow-x-auto leading-relaxed"><code>{{ activePrimaryMethod.outputExample }}</code></pre>
+        </div>
+
+        <!-- Usage / cURL Example -->
+        <div class="space-y-2">
+          <div class="flex items-center justify-between">
+            <div class="flex items-center gap-1.5 text-xs font-semibold text-slate-900">
+              <Terminal class="h-3.5 w-3.5 text-slate-500" />
+              <span>{{ activePrimaryMethod.exampleTitle }}</span>
+            </div>
+            <button
+              type="button"
+              class="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-1 text-[11px] font-medium text-slate-600 hover:bg-slate-50 cursor-pointer"
+              @click="copyText(`primary-example-${activePrimaryMethod.id}`, activePrimaryMethod.exampleCode)"
+            >
+              <Check v-if="copiedKey === `primary-example-${activePrimaryMethod.id}`" class="h-3 w-3 text-emerald-600" />
+              <Copy v-else class="h-3 w-3 text-slate-400" />
+              <span>{{ copiedKey === `primary-example-${activePrimaryMethod.id}` ? '已复制' : activePrimaryMethod.copyExampleLabel }}</span>
+            </button>
+          </div>
+          <pre class="rounded-lg bg-slate-900 p-3 text-xs text-emerald-300 overflow-x-auto leading-relaxed"><code>{{ activePrimaryMethod.exampleCode }}</code></pre>
+        </div>
+
+        <!-- Errors -->
+        <div class="flex flex-wrap items-center gap-2 pt-1">
+          <span class="text-xs font-medium text-slate-500">常见状态码：</span>
+          <div
+            v-for="err in activePrimaryMethod.errors"
+            :key="err.status"
+            class="inline-flex items-center gap-1.5 rounded-md border border-slate-200 bg-slate-50 px-2 py-1 text-[11px] text-slate-600"
+          >
+            <span class="font-mono font-semibold text-slate-900">{{ err.status }}</span>
+            <span>{{ err.desc }}</span>
+          </div>
         </div>
       </div>
     </section>
@@ -414,7 +526,7 @@ async function copyText(key: string, text: string) {
         @click="showMore = !showMore"
       >
         <span>
-          其他高级接口（URL 直连、元数据、文件流、压缩包、健康检查）
+          其他高级接口（元数据、文件流、压缩包、健康检查）
           <span class="ml-1 text-slate-400">· {{ extraEndpoints.length }} 个</span>
         </span>
         <ChevronUp v-if="showMore" class="h-4 w-4 text-slate-400" />

@@ -79,7 +79,7 @@ export function getPdfFileUrl(
 export async function fetchPublicConfig(): Promise<PublicConfig> {
   const res = await fetch(apiUrl('/api/v1/config'))
   if (!res.ok) {
-    return { enableUploadUi: true, maxUploadSizeMb: 300, enableDwgPlugin: false }
+    return { enableUploadUi: true, maxUploadSizeMb: 1024, enableDwgPlugin: false }
   }
   return res.json()
 }
