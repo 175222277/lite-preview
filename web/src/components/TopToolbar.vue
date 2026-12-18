@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ArrowLeft, Code, Download, FileText, FileSpreadsheet, Globe } from 'lucide-vue-next'
+import { ArrowLeft, Code, Download, FileText, FileSpreadsheet, Globe, Search } from 'lucide-vue-next'
 import { formatBytes, getRawFileUrl, type FileMeta } from '@/api/client'
 
 defineProps<{
@@ -8,6 +8,9 @@ defineProps<{
   docxAsPdf?: boolean
   htmlAsCode?: boolean
   showBack?: boolean
+  searchOpen?: boolean
+  searchCount?: number
+  searchIndex?: number
 }>()
 
 const emit = defineEmits<{
@@ -15,6 +18,7 @@ const emit = defineEmits<{
   (e: 'toggle-excel-pdf'): void
   (e: 'toggle-docx-pdf'): void
   (e: 'toggle-html-code'): void
+  (e: 'toggle-search'): void
 }>()
 </script>
 
@@ -72,6 +76,25 @@ const emit = defineEmits<{
       >
         <component :is="htmlAsCode ? Globe : Code" class="w-4 h-4" />
         <span>{{ htmlAsCode ? '切换网页预览' : '切换源码视图' }}</span>
+      </button>
+
+      <button
+        type="button"
+        class="inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer"
+        :class="searchOpen ? 'border-slate-900 bg-slate-900 text-white' : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'"
+        :aria-pressed="searchOpen"
+        title="全文检索与高亮 (Ctrl+F)"
+        @click="emit('toggle-search')"
+      >
+        <Search class="w-4 h-4" />
+        <span class="hidden sm:inline">检索</span>
+        <span
+          v-if="searchCount && searchCount > 0"
+          class="rounded px-1.5 py-0.5 text-[10px] tabular-nums leading-none"
+          :class="searchOpen ? 'bg-white/20 text-white' : 'bg-amber-100 text-amber-800'"
+        >
+          {{ searchIndex }}/{{ searchCount }}
+        </span>
       </button>
 
       <a

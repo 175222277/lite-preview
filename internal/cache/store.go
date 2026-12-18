@@ -31,6 +31,7 @@ type Store struct {
 	rawDir       string
 	convertedDir string
 	metaDir      string
+	ocrDir       string
 	tmpDir       string
 	idKey        []byte
 	ttl          time.Duration
@@ -44,11 +45,12 @@ func NewStore(baseDir string, ttl time.Duration, maxBytes int64) (*Store, error)
 		rawDir:       filepath.Join(baseDir, "raw"),
 		convertedDir: filepath.Join(baseDir, "converted"),
 		metaDir:      filepath.Join(baseDir, "meta"),
+		ocrDir:       filepath.Join(baseDir, "ocr"),
 		tmpDir:       filepath.Join(baseDir, "tmp"),
 		ttl:          ttl,
 		maxBytes:     maxBytes,
 	}
-	for _, dir := range []string{s.rawDir, s.convertedDir, s.metaDir, s.tmpDir} {
+	for _, dir := range []string{s.rawDir, s.convertedDir, s.metaDir, s.ocrDir, s.tmpDir} {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			return nil, fmt.Errorf("create cache dir %s: %w", dir, err)
 		}
@@ -206,6 +208,47 @@ func (s *Store) ConvertedPath(key string) string {
 // MetaPath returns the on-disk path for a metadata ID.
 func (s *Store) MetaPath(id string) string {
 	return filepath.Join(s.metaDir, id+".json")
+}
+
+// OCRPath returns the on-disk path for a cached OCR JSON payload keyed by SHA-256.
+func (s *Store) OCRPath(sha256Hex string) string {
+	return filepath.Join(s.ocrDir, sha256Hex+".json")
+}
+
+// SaveOCRResult atomically writes serialized OCR page data for a file SHA-256.
+func (s *Store) SaveOCRResult(sha256Hex string, data []byte) error {
+	sha := strings.ToLower(strings.TrimSpace(sha256Hex))
+	if !IsValidSHA256Hex(sha) {
+		return fmt.Errorf("invalid sha256 for ocr cache: %q", sha256Hex)
+	}
+	tmpPath := filepath.Join(s.tmpDir, "ocr_"+randomHex(12)+".json")
+	if err := os.WriteFile(tmpPath, data, 0o644); err != nil {
+		return fmt.Errorf("write temp ocr cache: %w", err)
+	}
+	dstPath := s.OCRPath(sha)
+	if err := os.Rename(tmpPath, dstPath); err != nil {
+		_ = os.Remove(tmpPath)
+		return fmt.Errorf("atomic rename ocr cache: %w", err)
+	}
+	return nil
+}
+
+// LoadOCRResult reads cached OCR page data for a file SHA-256 and touches it for LRU tracking.
+func (s *Store) LoadOCRResult(sha256Hex string) ([]byte, error) {
+	sha := strings.ToLower(strings.TrimSpace(sha256Hex))
+	if !IsValidSHA256Hex(sha) {
+		return nil, ErrNotFound
+	}
+	ocrPath := s.OCRPath(sha)
+	data, err := os.ReadFile(ocrPath)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, ErrNotFound
+		}
+		return nil, err
+	}
+	s.Touch(ocrPath)
+	return data, nil
 }
 
 // TmpDir returns the cache temporary directory for transient conversion files.
@@ -371,7 +414,7 @@ func (s *Store) EvictOnce() error {
 	var remaining []cachedFile
 	var totalSize int64
 
-	for _, dir := range []string{s.rawDir, s.convertedDir, s.metaDir} {
+	for _, dir := range []string{s.rawDir, s.convertedDir, s.metaDir, s.ocrDir} {
 		entries, err := os.ReadDir(dir)
 		if err != nil {
 			continue

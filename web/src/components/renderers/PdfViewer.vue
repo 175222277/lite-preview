@@ -14,7 +14,17 @@ import {
   Maximize2,
   Search,
 } from 'lucide-vue-next'
-import { getPdfFileUrl, getRawFileUrl, type FileMeta } from '@/api/client'
+import {
+  fetchOcrStatus,
+  fetchPublicConfig,
+  getPdfFileUrl,
+  getRawFileUrl,
+  startOcrJob,
+  type FileMeta,
+  type OCRPageResult,
+} from '@/api/client'
+import type { SearchOptions, SearchStatus } from '@/types/search'
+import { findTextMatches } from '@/utils/textSearch'
 import PdfOutlineNode, { type PdfOutlineEntry } from './PdfOutlineNode.vue'
 
 function resolvePdfAssetUrl(relativePath: string): string {
@@ -27,6 +37,12 @@ const props = defineProps<{
   meta: FileMeta
   singlePage?: boolean
   usePdfEndpoint?: boolean
+  searchOptions?: SearchOptions
+  searchActive?: boolean
+}>()
+
+const emit = defineEmits<{
+  (e: 'search-status', status: SearchStatus): void
 }>()
 
 const RANGE_CHUNK_SIZE = 256 * 1024 // 256KB chunks: minimizes round-trips without downloading whole file
@@ -62,12 +78,43 @@ const thumbsScrollRef = ref<HTMLElement | null>(null)
 
 const pageSlotRefs = new Map<number, HTMLElement>()
 const pageCanvasRefs = new Map<number, HTMLCanvasElement>()
+const pageTextLayerRefs = new Map<number, HTMLElement>()
 const thumbCardRefs = new Map<number, HTMLElement>()
 const thumbCanvasRefs = new Map<number, HTMLCanvasElement>()
+
+interface PdfItemSpan {
+  divIdx: number
+  start: number
+  end: number
+}
+
+interface PdfPageTextData {
+  source: 'native' | 'ocr'
+  rawText: string
+  itemSpans: PdfItemSpan[]
+  ocrPage?: OCRPageResult
+}
+
+interface PdfMatchItem {
+  pageNum: number
+  start: number
+  end: number
+  matchIdxOnPage: number
+}
+
+interface PdfHighlightBox {
+  key: string
+  leftPct: number
+  topPct: number
+  widthPct: number
+  heightPct: number
+  active: boolean
+}
 
 let pdfDoc: pdfjsLib.PDFDocumentProxy | null = null
 let loadGeneration = 0
 let activeMainRenderTasks = new Map<number, pdfjsLib.RenderTask>()
+let activeTextLayers = new Map<number, pdfjsLib.TextLayer>()
 let renderedMainPages = new Set<number>()
 let activeThumbRenderTask: pdfjsLib.RenderTask | null = null
 let renderedThumbPages = new Set<number>()
@@ -80,6 +127,25 @@ let scrollEndFallbackTimer: number | null = null
 let isProgrammaticScroll = false
 let programmaticTimer: number | null = null
 let resizeObserver: ResizeObserver | null = null
+
+const pageTextCache = new Map<number, PdfPageTextData>()
+const pageTextContentCache = new Map<number, any>()
+const renderedHighlightBoxes = ref<Record<number, PdfHighlightBox[]>>({})
+const allMatches = ref<PdfMatchItem[]>([])
+const activeMatchIdx = ref(-1)
+const indexingPages = ref(false)
+const indexedPagesCount = ref(0)
+const isScannedPdf = ref(false)
+const ocrAvailable = ref(false)
+const ocrStatus = ref<'idle' | 'running' | 'done' | 'error' | 'unavailable'>('idle')
+const ocrCompletedPages = ref(0)
+const ocrTotalPages = ref(0)
+const ocrError = ref('')
+let indexGeneration = 0
+let ocrPollTimer: number | null = null
+let ocrLastFetchedPage = 0
+let ocrAutoStartedForGen = -1
+let initialQueryJumped = false
 
 const targetUrl = computed(() => {
   if (props.usePdfEndpoint || props.meta.mode === 'office_pdf') {
@@ -158,6 +224,14 @@ function setPageCanvasRef(pageNum: number, el: unknown) {
   }
 }
 
+function setPageTextLayerRef(pageNum: number, el: unknown) {
+  if (el instanceof HTMLElement) {
+    pageTextLayerRefs.set(pageNum, el)
+  } else {
+    pageTextLayerRefs.delete(pageNum)
+  }
+}
+
 function setThumbCardRef(pageNum: number, el: unknown) {
   if (el instanceof HTMLElement) {
     thumbCardRefs.set(pageNum, el)
@@ -193,6 +267,17 @@ function releaseMainCanvas(pageNum: number) {
       task.cancel()
     } catch {}
     activeMainRenderTasks.delete(pageNum)
+  }
+  const textLayer = activeTextLayers.get(pageNum)
+  if (textLayer) {
+    try {
+      textLayer.cancel()
+    } catch {}
+    activeTextLayers.delete(pageNum)
+  }
+  const textLayerEl = pageTextLayerRefs.get(pageNum)
+  if (textLayerEl) {
+    textLayerEl.innerHTML = ''
   }
   const canvas = pageCanvasRefs.get(pageNum)
   if (canvas) {
@@ -239,6 +324,7 @@ async function renderMainPage(pageNum: number, gen: number) {
       await task.promise
       if (gen === loadGeneration) {
         renderedMainPages.add(pageNum)
+        void renderPageTextLayer(pageNum, page, viewport, gen)
       }
     } catch (err: any) {
       if (err?.name !== 'RenderingCancelledException') throw err
@@ -617,7 +703,21 @@ function parseTotalLengthFromContentRange(header: string | null): number | undef
 }
 
 async function cleanupDocument() {
+  indexGeneration++
+  if (ocrPollTimer != null) {
+    clearTimeout(ocrPollTimer)
+    ocrPollTimer = null
+  }
   cancelAllMainRenders()
+  for (const tl of activeTextLayers.values()) {
+    try {
+      tl.cancel()
+    } catch {}
+  }
+  activeTextLayers.clear()
+  for (const el of pageTextLayerRefs.values()) {
+    el.innerHTML = ''
+  }
   if (activeThumbRenderTask) {
     try {
       activeThumbRenderTask.cancel()
@@ -628,6 +728,20 @@ async function cleanupDocument() {
   renderedMainPages.clear()
   renderedThumbPages.clear()
   pendingThumbQueue = []
+  pageTextCache.clear()
+  pageTextContentCache.clear()
+  renderedHighlightBoxes.value = {}
+  allMatches.value = []
+  activeMatchIdx.value = -1
+  indexingPages.value = false
+  indexedPagesCount.value = 0
+  isScannedPdf.value = false
+  ocrStatus.value = ocrAvailable.value ? 'idle' : 'unavailable'
+  ocrCompletedPages.value = 0
+  ocrTotalPages.value = 0
+  ocrError.value = ''
+  ocrLastFetchedPage = 0
+  initialQueryJumped = false
   outlineItems.value = []
   outlineFilter.value = ''
   pageSizes.value = {}
@@ -642,6 +756,543 @@ async function cleanupDocument() {
     } catch {}
   }
 }
+
+const CJK_CHAR_RE = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u
+const IMAGE_OPS = new Set<number>([
+  (pdfjsLib.OPS as any).paintImageXObject,
+  (pdfjsLib.OPS as any).paintInlineImageXObject,
+  (pdfjsLib.OPS as any).paintImageXObjectRepeat,
+  (pdfjsLib.OPS as any).paintImageMaskXObject,
+])
+
+function buildPdfPageTextData(pageNum: number, textContent: any): PdfPageTextData {
+  const items: any[] = textContent?.items || []
+  let rawText = ''
+  const itemSpans: PdfItemSpan[] = []
+  let divIdx = 0
+  let prevStr = ''
+  let prevHasEOL = false
+  let prevRight = 0
+  let prevFontH = 12
+
+  for (const item of items) {
+    if (typeof item?.str !== 'string') continue
+    const str: string = item.str
+    const tx = Array.isArray(item.transform) ? item.transform : [1, 0, 0, 1, 0, 0]
+    const fontH = Math.max(4, Math.hypot(tx[2] || 0, tx[3] || 12))
+    const left = Number(tx[4] || 0)
+    const width = Number(item.width || 0)
+
+    if (str.length > 0 && rawText.length > 0) {
+      const prevEnd = prevStr[prevStr.length - 1] || ''
+      const currStart = str[0] || ''
+      const bothCJK = CJK_CHAR_RE.test(prevEnd) && CJK_CHAR_RE.test(currStart)
+      const hasExplicitSpace = /\s$/.test(prevStr) || /^\s/.test(str)
+      const gap = left - prevRight
+      if (!hasExplicitSpace && !bothCJK && (prevHasEOL || gap > fontH * 0.22)) {
+        rawText += ' '
+      }
+    }
+
+    const start = rawText.length
+    rawText += str
+    const end = rawText.length
+    itemSpans.push({ divIdx, start, end })
+
+    if (str.length > 0) {
+      prevStr = str
+      prevRight = left + width
+      prevFontH = fontH
+    }
+    prevHasEOL = Boolean(item.hasEOL)
+    divIdx++
+  }
+
+  return {
+    source: 'native',
+    rawText,
+    itemSpans,
+  }
+}
+
+async function ensurePageTextIndexed(pageNum: number, gen: number): Promise<PdfPageTextData | null> {
+  const existing = pageTextCache.get(pageNum)
+  if (existing) return existing
+  if (!pdfDoc || gen !== loadGeneration) return null
+
+  const page = await pdfDoc.getPage(pageNum)
+  if (gen !== loadGeneration || !pdfDoc) return null
+  const textContent = await page.getTextContent()
+  if (gen !== loadGeneration || !pdfDoc) return null
+
+  pageTextContentCache.set(pageNum, textContent)
+  const data = buildPdfPageTextData(pageNum, textContent)
+  pageTextCache.set(pageNum, data)
+  return data
+}
+
+async function detectScannedPdfIfNeeded(gen: number) {
+  if (!pdfDoc || gen !== loadGeneration || totalPages.value === 0) return
+  const sampleCount = Math.min(3, totalPages.value)
+  let totalNonWsChars = 0
+  let hasImageOp = false
+
+  for (let p = 1; p <= sampleCount; p++) {
+    const data = await ensurePageTextIndexed(p, gen)
+    if (gen !== loadGeneration || !pdfDoc) return
+    if (data && data.rawText.trim().length > 0) {
+      totalNonWsChars += data.rawText.trim().length
+    }
+    if (!hasImageOp && totalNonWsChars === 0) {
+      try {
+        const page = await pdfDoc.getPage(p)
+        const ops = await page.getOperatorList()
+        if (ops?.fnArray?.some((fn: number) => IMAGE_OPS.has(fn))) {
+          hasImageOp = true
+        }
+      } catch {}
+    }
+  }
+
+  if (totalNonWsChars === 0 && hasImageOp && props.meta.mode === 'pdf') {
+    isScannedPdf.value = true
+    await refreshExistingOcrStatus(gen)
+    const hasQuery = Boolean(props.searchOptions?.query?.trim())
+    if (hasQuery && ocrAvailable.value && ocrStatus.value === 'idle' && ocrAutoStartedForGen !== gen) {
+      ocrAutoStartedForGen = gen
+      void triggerBackendOcr()
+    }
+  } else {
+    isScannedPdf.value = false
+  }
+  emitSearchStatus()
+}
+
+async function refreshExistingOcrStatus(gen: number) {
+  if (!ocrAvailable.value || props.meta.mode !== 'pdf') return
+  try {
+    const st = await fetchOcrStatus(props.meta.id, ocrLastFetchedPage)
+    if (gen !== loadGeneration) return
+    applyOcrResponse(st, gen)
+    if (st.status === 'running') {
+      scheduleOcrPoll(gen)
+    }
+  } catch {}
+}
+
+function applyOcrResponse(st: Awaited<ReturnType<typeof fetchOcrStatus>>, gen: number) {
+  ocrAvailable.value = st.available
+  ocrStatus.value = st.status
+  ocrCompletedPages.value = st.completedPages || 0
+  ocrTotalPages.value = st.totalPages || totalPages.value
+  ocrError.value = st.error || ''
+
+  if (st.pages && st.pages.length > 0) {
+    for (const p of st.pages) {
+      if (p.pageNum > ocrLastFetchedPage) ocrLastFetchedPage = p.pageNum
+      pageTextCache.set(p.pageNum, {
+        source: 'ocr',
+        rawText: p.text || '',
+        itemSpans: [],
+        ocrPage: p,
+      })
+      if (renderedMainPages.has(p.pageNum)) {
+        void renderOcrTextLayer(p.pageNum, p, gen)
+      }
+    }
+    indexedPagesCount.value = Math.max(indexedPagesCount.value, ocrLastFetchedPage)
+    recomputeAllMatches(false)
+  }
+  emitSearchStatus()
+}
+
+function scheduleOcrPoll(gen: number) {
+  if (ocrPollTimer != null) clearTimeout(ocrPollTimer)
+  ocrPollTimer = window.setTimeout(async () => {
+    if (gen !== loadGeneration) return
+    try {
+      const st = await fetchOcrStatus(props.meta.id, ocrLastFetchedPage)
+      if (gen !== loadGeneration) return
+      applyOcrResponse(st, gen)
+      if (st.status === 'running') {
+        scheduleOcrPoll(gen)
+      }
+    } catch (err: any) {
+      if (gen !== loadGeneration) return
+      ocrStatus.value = 'error'
+      ocrError.value = err?.message || 'OCR 状态轮询失败'
+      emitSearchStatus()
+    }
+  }, 900)
+}
+
+async function triggerBackendOcr() {
+  const gen = loadGeneration
+  if (props.meta.mode !== 'pdf' || !ocrAvailable.value) return
+  try {
+    const st = await startOcrJob(props.meta.id)
+    if (gen !== loadGeneration) return
+    applyOcrResponse(st, gen)
+    if (st.status === 'running') {
+      scheduleOcrPoll(gen)
+    }
+  } catch (err: any) {
+    if (gen !== loadGeneration) return
+    ocrStatus.value = 'error'
+    ocrError.value = err?.message || '启动 OCR 失败'
+    emitSearchStatus()
+  }
+}
+
+async function renderOcrTextLayer(pageNum: number, ocrPage: OCRPageResult, gen: number) {
+  if (gen !== loadGeneration) return
+  const container = pageTextLayerRefs.get(pageNum)
+  if (!container) return
+  container.innerHTML = ''
+  const frag = document.createDocumentFragment()
+  for (const w of ocrPage.words || []) {
+    const span = document.createElement('span')
+    span.textContent = w.text
+    span.style.position = 'absolute'
+    span.style.left = `${(w.x * 100).toFixed(3)}%`
+    span.style.top = `${(w.y * 100).toFixed(3)}%`
+    span.style.width = `${(w.w * 100).toFixed(3)}%`
+    span.style.height = `${(w.h * 100).toFixed(3)}%`
+    span.style.fontSize = `${Math.max(8, Math.round(w.h * getPageDisplaySize(pageNum).height * 0.85))}px`
+    span.style.lineHeight = '1'
+    span.style.color = 'transparent'
+    span.style.whiteSpace = 'pre'
+    span.style.userSelect = 'text'
+    frag.appendChild(span)
+  }
+  container.appendChild(frag)
+}
+
+async function renderPageTextLayer(pageNum: number, page: pdfjsLib.PDFPageProxy, viewport: pdfjsLib.PageViewport, gen: number) {
+  if (gen !== loadGeneration || !pdfDoc) return
+  const container = pageTextLayerRefs.get(pageNum)
+  if (!container) return
+
+  const cached = pageTextCache.get(pageNum)
+  if (cached?.source === 'ocr' && cached.ocrPage) {
+    await renderOcrTextLayer(pageNum, cached.ocrPage, gen)
+    updateHighlightsForPage(pageNum)
+    return
+  }
+
+  try {
+    let textContent = pageTextContentCache.get(pageNum)
+    if (!textContent) {
+      textContent = await page.getTextContent()
+      if (gen !== loadGeneration || !pdfDoc) return
+      pageTextContentCache.set(pageNum, textContent)
+      if (!pageTextCache.has(pageNum)) {
+        pageTextCache.set(pageNum, buildPdfPageTextData(pageNum, textContent))
+      }
+    }
+
+    const prevTl = activeTextLayers.get(pageNum)
+    if (prevTl) {
+      try { prevTl.cancel() } catch {}
+    }
+    container.innerHTML = ''
+    container.style.setProperty('--total-scale-factor', String(viewport.scale))
+
+    const tl = new pdfjsLib.TextLayer({
+      textContentSource: textContent,
+      container,
+      viewport,
+    })
+    activeTextLayers.set(pageNum, tl)
+    await tl.render()
+    if (gen !== loadGeneration) return
+    updateHighlightsForPage(pageNum)
+  } catch (err: any) {
+    if (err?.name !== 'AbortException') {
+      console.warn(`PDF page ${pageNum} text layer error:`, err)
+    }
+  }
+}
+
+async function ensureAllPagesIndexedForSearch() {
+  if (!pdfDoc || totalPages.value === 0) return
+  const gen = loadGeneration
+  const sGen = ++indexGeneration
+
+  if (isScannedPdf.value) {
+    if (ocrAvailable.value && ocrStatus.value === 'idle' && ocrAutoStartedForGen !== gen) {
+      ocrAutoStartedForGen = gen
+      void triggerBackendOcr()
+    }
+    return
+  }
+
+  if (indexedPagesCount.value >= totalPages.value) return
+
+  indexingPages.value = true
+  emitSearchStatus()
+
+  try {
+    // Prioritize current page and visible pages first for fast immediate hit
+    const order: number[] = []
+    const seen = new Set<number>()
+    const push = (p: number) => {
+      if (p >= 1 && p <= totalPages.value && !seen.has(p)) {
+        seen.add(p)
+        order.push(p)
+      }
+    }
+    push(currentPage.value)
+    for (const p of visibleMainPages) push(p)
+    for (let p = 1; p <= totalPages.value; p++) push(p)
+
+    let newlyIndexed = 0
+    for (const p of order) {
+      if (gen !== loadGeneration || sGen !== indexGeneration || !pdfDoc) return
+      if (activeMainRenderTasks.size > 0) {
+        await new Promise((r) => setTimeout(r, 40))
+      }
+      if (!pageTextCache.has(p)) {
+        await ensurePageTextIndexed(p, gen)
+        if (gen !== loadGeneration || sGen !== indexGeneration) return
+        newlyIndexed++
+      }
+      indexedPagesCount.value = pageTextCache.size
+      if (newlyIndexed > 0 && (newlyIndexed % 5 === 0 || pageTextCache.size === totalPages.value)) {
+        recomputeAllMatches(false)
+        emitSearchStatus()
+        await yieldToMain()
+      }
+    }
+  } finally {
+    if (sGen === indexGeneration && gen === loadGeneration) {
+      indexingPages.value = false
+      indexedPagesCount.value = pageTextCache.size
+      recomputeAllMatches(false)
+      emitSearchStatus()
+    }
+  }
+}
+
+function recomputeAllMatches(resetActive: boolean) {
+  const opts = props.searchOptions
+  if (!opts || !opts.query) {
+    allMatches.value = []
+    activeMatchIdx.value = -1
+    renderedHighlightBoxes.value = {}
+    emitSearchStatus()
+    return
+  }
+
+  const prevActive = activeMatchIdx.value >= 0 ? allMatches.value[activeMatchIdx.value] : null
+  const collected: PdfMatchItem[] = []
+  for (let p = 1; p <= totalPages.value; p++) {
+    const data = pageTextCache.get(p)
+    if (!data || !data.rawText) continue
+    const pageMatches = findTextMatches(data.rawText, opts)
+    pageMatches.forEach((m, idx) => {
+      collected.push({
+        pageNum: p,
+        start: m.start,
+        end: m.end,
+        matchIdxOnPage: idx,
+      })
+    })
+  }
+
+  allMatches.value = collected
+  if (collected.length === 0) {
+    activeMatchIdx.value = -1
+  } else if (resetActive || !prevActive) {
+    activeMatchIdx.value = 0
+    if (!initialQueryJumped) {
+      initialQueryJumped = true
+      void navigateToMatch(0)
+    }
+  } else {
+    const preserved = collected.findIndex(
+      (m) => m.pageNum === prevActive.pageNum && m.start === prevActive.start
+    )
+    activeMatchIdx.value = preserved >= 0 ? preserved : Math.min(activeMatchIdx.value, collected.length - 1)
+  }
+
+  updateAllRenderedHighlights()
+  emitSearchStatus()
+}
+
+function updateAllRenderedHighlights() {
+  for (const p of renderedMainPages) {
+    updateHighlightsForPage(p)
+  }
+}
+
+function updateHighlightsForPage(pageNum: number) {
+  const opts = props.searchOptions
+  if (!opts || !opts.query || allMatches.value.length === 0) {
+    if (renderedHighlightBoxes.value[pageNum]?.length) {
+      const copy = { ...renderedHighlightBoxes.value }
+      delete copy[pageNum]
+      renderedHighlightBoxes.value = copy
+    }
+    return
+  }
+
+  const pageMatches: Array<{ match: PdfMatchItem; globalIdx: number }> = []
+  allMatches.value.forEach((m, idx) => {
+    if (m.pageNum === pageNum) pageMatches.push({ match: m, globalIdx: idx })
+  })
+  if (pageMatches.length === 0) {
+    if (renderedHighlightBoxes.value[pageNum]?.length) {
+      const copy = { ...renderedHighlightBoxes.value }
+      delete copy[pageNum]
+      renderedHighlightBoxes.value = copy
+    }
+    return
+  }
+
+  const data = pageTextCache.get(pageNum)
+  if (!data) return
+
+  const boxes: PdfHighlightBox[] = []
+  const showAll = opts.highlightAll
+
+  if (data.source === 'ocr' && data.ocrPage) {
+    const words = data.ocrPage.words || []
+    for (const { match, globalIdx } of pageMatches) {
+      const isActive = globalIdx === activeMatchIdx.value
+      if (!showAll && !isActive) continue
+      for (const w of words) {
+        if (w.end <= match.start || w.start >= match.end) continue
+        const wordLen = Math.max(1, w.end - w.start)
+        const subStart = Math.max(match.start, w.start) - w.start
+        const subEnd = Math.min(match.end, w.end) - w.start
+        const ratioStart = subStart / wordLen
+        const ratioWidth = (subEnd - subStart) / wordLen
+        boxes.push({
+          key: `ocr-${pageNum}-${globalIdx}-${w.start}`,
+          leftPct: (w.x + w.w * ratioStart) * 100,
+          topPct: w.y * 100,
+          widthPct: Math.max(0.4, w.w * ratioWidth * 100),
+          heightPct: Math.max(0.8, w.h * 100),
+          active: isActive,
+        })
+      }
+    }
+    renderedHighlightBoxes.value = { ...renderedHighlightBoxes.value, [pageNum]: boxes }
+    return
+  }
+
+  const tl = activeTextLayers.get(pageNum)
+  const slot = pageSlotRefs.get(pageNum)
+  if (!tl || !slot) return
+  const slotRect = slot.getBoundingClientRect()
+  if (slotRect.width <= 0 || slotRect.height <= 0) return
+
+  const textDivs = tl.textDivs
+  const spans = data.itemSpans
+
+  for (const { match, globalIdx } of pageMatches) {
+    const isActive = globalIdx === activeMatchIdx.value
+    if (!showAll && !isActive) continue
+
+    for (const sp of spans) {
+      if (sp.end <= match.start || sp.start >= match.end) continue
+      const div = textDivs[sp.divIdx]
+      const txtNode = div?.firstChild
+      if (!txtNode || txtNode.nodeType !== Node.TEXT_NODE) continue
+
+      const localStart = Math.max(0, match.start - sp.start)
+      const localEnd = Math.min((txtNode as Text).length, match.end - sp.start)
+      if (localEnd <= localStart) continue
+
+      const range = document.createRange()
+      range.setStart(txtNode, localStart)
+      range.setEnd(txtNode, localEnd)
+      const rects = range.getClientRects()
+      for (let rIdx = 0; rIdx < rects.length; rIdx++) {
+        const r = rects[rIdx]
+        if (r.width <= 0 || r.height <= 0) continue
+        boxes.push({
+          key: `pdf-${pageNum}-${globalIdx}-${sp.divIdx}-${rIdx}`,
+          leftPct: ((r.left - slotRect.left) / slotRect.width) * 100,
+          topPct: ((r.top - slotRect.top) / slotRect.height) * 100,
+          widthPct: (r.width / slotRect.width) * 100,
+          heightPct: (r.height / slotRect.height) * 100,
+          active: isActive,
+        })
+      }
+    }
+  }
+
+  renderedHighlightBoxes.value = { ...renderedHighlightBoxes.value, [pageNum]: boxes }
+}
+
+async function navigateToMatch(index: number) {
+  const total = allMatches.value.length
+  if (total === 0) return
+  const normalized = ((index % total) + total) % total
+  activeMatchIdx.value = normalized
+  const target = allMatches.value[normalized]
+  emitSearchStatus()
+
+  if (target.pageNum !== currentPage.value || !renderedMainPages.has(target.pageNum)) {
+    jumpToPage(target.pageNum)
+    await nextTick()
+  }
+
+  // Wait briefly if canvas/TextLayer for target page is still rendering
+  const deadline = Date.now() + 1200
+  while (!renderedHighlightBoxes.value[target.pageNum]?.some((b) => b.active) && Date.now() < deadline) {
+    updateHighlightsForPage(target.pageNum)
+    if (renderedHighlightBoxes.value[target.pageNum]?.some((b) => b.active)) break
+    await new Promise((r) => setTimeout(r, 40))
+  }
+
+  updateAllRenderedHighlights()
+  await nextTick()
+  const slot = pageSlotRefs.get(target.pageNum)
+  const activeEl = slot?.querySelector<HTMLElement>('.pdf-hl-rect-active')
+  if (activeEl && viewerRef.value) {
+    const container = viewerRef.value
+    const rect = activeEl.getBoundingClientRect()
+    const cRect = container.getBoundingClientRect()
+    const top = container.scrollTop + (rect.top - cRect.top) - cRect.height * 0.38
+    container.scrollTo({ top: Math.max(0, top), behavior: 'smooth' })
+  }
+}
+
+function searchNext() {
+  if (allMatches.value.length === 0) return
+  void navigateToMatch(activeMatchIdx.value + 1)
+}
+
+function searchPrev() {
+  if (allMatches.value.length === 0) return
+  void navigateToMatch(activeMatchIdx.value - 1)
+}
+
+function emitSearchStatus() {
+  emit('search-status', {
+    supported: true,
+    total: allMatches.value.length,
+    currentIndex: allMatches.value.length > 0 && activeMatchIdx.value >= 0 ? activeMatchIdx.value + 1 : 0,
+    indexing: indexingPages.value,
+    indexedPages: indexedPagesCount.value,
+    totalPages: totalPages.value,
+    isScannedPdf: isScannedPdf.value,
+    ocrAvailable: ocrAvailable.value,
+    ocrStatus: ocrStatus.value,
+    ocrCompletedPages: ocrCompletedPages.value,
+    ocrTotalPages: ocrTotalPages.value || totalPages.value,
+    ocrError: ocrError.value,
+  })
+}
+
+defineExpose({
+  searchNext,
+  searchPrev,
+  triggerOcr: () => void triggerBackendOcr(),
+})
 
 async function loadPdf() {
   const gen = ++loadGeneration
@@ -732,6 +1383,14 @@ async function loadPdf() {
     await renderMainPage(1, gen)
     scheduleVisibleMainPages()
 
+    // Detect scanned PDFs and start background text indexing if search is active
+    void detectScannedPdfIfNeeded(gen).then(() => {
+      if (gen !== loadGeneration) return
+      if (props.searchActive || props.searchOptions?.query) {
+        void ensureAllPagesIndexedForSearch()
+      }
+    })
+
     // Load PDF outline/bookmarks asynchronously after page 1 is already painted
     void loadOutlineAsync(doc, gen)
   } catch (err: any) {
@@ -780,6 +1439,11 @@ watch(sidebarOpen, async (open) => {
 })
 
 onMounted(() => {
+  void fetchPublicConfig().then((cfg) => {
+    ocrAvailable.value = Boolean(cfg.ocrAvailable)
+    if (!ocrAvailable.value) ocrStatus.value = 'unavailable'
+    emitSearchStatus()
+  })
   void loadPdf()
   window.addEventListener('keydown', handleKeydown)
   if (typeof ResizeObserver !== 'undefined') {
@@ -804,11 +1468,41 @@ watch(() => [props.meta.id, props.singlePage, props.usePdfEndpoint], () => {
   void loadPdf()
 })
 
+watch(
+  () => [
+    props.searchOptions?.query,
+    props.searchOptions?.caseSensitive,
+    props.searchOptions?.matchDiacritics,
+    props.searchOptions?.wholeWord,
+    props.searchOptions?.highlightAll,
+    props.searchActive,
+  ],
+  (
+    [q, cs, md, ww, ha, active],
+    [prevQ, prevCs, prevMd, prevWw]
+  ) => {
+    const queryChanged = q !== prevQ || cs !== prevCs || md !== prevMd || ww !== prevWw
+    if (queryChanged) {
+      initialQueryJumped = false
+    }
+    if ((active || q) && pdfDoc) {
+      void ensureAllPagesIndexedForSearch()
+    }
+    if (queryChanged) {
+      recomputeAllMatches(true)
+    } else if (ha !== undefined) {
+      updateAllRenderedHighlights()
+    }
+  }
+)
+
 onBeforeUnmount(async () => {
   loadGeneration++
+  indexGeneration++
   window.removeEventListener('keydown', handleKeydown)
   if (scrollEndFallbackTimer != null) clearTimeout(scrollEndFallbackTimer)
   if (programmaticTimer != null) clearTimeout(programmaticTimer)
+  if (ocrPollTimer != null) clearTimeout(ocrPollTimer)
   resizeObserver?.disconnect()
   await cleanupDocument()
 })
@@ -1047,11 +1741,30 @@ onBeforeUnmount(async () => {
             :style="{
               width: `${getPageDisplaySize(p).width}px`,
               height: `${getPageDisplaySize(p).height}px`,
+              '--total-scale-factor': String(scale),
             }"
           >
             <canvas
               :ref="(el) => setPageCanvasRef(p, el)"
               class="block"
+            />
+            <div class="pdf-highlight-layer pointer-events-none absolute inset-0 z-[1]" aria-hidden="true">
+              <div
+                v-for="box in renderedHighlightBoxes[p]"
+                :key="box.key"
+                class="pdf-hl-rect absolute rounded-[2px]"
+                :class="box.active ? 'pdf-hl-rect-active' : ''"
+                :style="{
+                  left: `${box.leftPct}%`,
+                  top: `${box.topPct}%`,
+                  width: `${box.widthPct}%`,
+                  height: `${box.heightPct}%`,
+                }"
+              />
+            </div>
+            <div
+              :ref="(el) => setPageTextLayerRef(p, el)"
+              class="pdf-text-layer textLayer z-[2]"
             />
           </div>
         </div>
@@ -1076,5 +1789,52 @@ onBeforeUnmount(async () => {
   .pdf-thumb-card {
     contain: layout style paint;
   }
+}
+
+.pdf-hl-rect {
+  background-color: rgba(250, 204, 21, 0.44);
+}
+
+.pdf-hl-rect-active {
+  background-color: rgba(234, 88, 12, 0.56);
+  outline: 1.5px solid rgba(194, 65, 12, 0.9);
+}
+
+.pdf-text-layer {
+  position: absolute;
+  inset: 0;
+  overflow: clip;
+  line-height: 1;
+  transform-origin: 0 0;
+  user-select: text;
+  --min-font-size: 1;
+  --text-scale-factor: calc(var(--total-scale-factor, 1) * var(--min-font-size));
+  --min-font-size-inv: calc(1 / var(--min-font-size));
+}
+
+.pdf-text-layer :deep(span),
+.pdf-text-layer :deep(br) {
+  color: transparent;
+  position: absolute;
+  white-space: pre;
+  cursor: text;
+  transform-origin: 0% 0%;
+}
+
+.pdf-text-layer :deep(> :not(.markedContent)),
+.pdf-text-layer :deep(.markedContent span:not(.markedContent)) {
+  --font-height: 0;
+  font-size: calc(var(--text-scale-factor) * var(--font-height));
+  --scale-x: 1;
+  --rotate: 0deg;
+  transform: rotate(var(--rotate)) scaleX(var(--scale-x)) scale(var(--min-font-size-inv));
+}
+
+.pdf-text-layer :deep(.markedContent) {
+  display: contents;
+}
+
+.pdf-text-layer :deep(::selection) {
+  background: rgba(59, 130, 246, 0.28);
 }
 </style>

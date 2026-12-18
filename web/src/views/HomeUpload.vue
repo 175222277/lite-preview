@@ -16,6 +16,7 @@ const uploading = ref(false)
 const uploadProgress = ref<UploadProgress | null>(null)
 const errorMsg = ref('')
 const watermark = ref('')
+const highlight = ref('')
 const apiKey = ref('')
 const fileInput = ref<HTMLInputElement | null>(null)
 
@@ -38,21 +39,27 @@ async function handleFiles(files: FileList | null) {
   uploading.value = true
   uploadProgress.value = { phase: 'hashing', percent: 0, loaded: 0, total: file.size }
   try {
+    const hl = highlight.value.trim() || undefined
     const meta = await uploadFile(file, {
       watermark: watermark.value.trim() || undefined,
+      highlight: hl,
       apiKey: apiKey.value.trim() || undefined,
       onProgress: (p) => {
         uploadProgress.value = p
       },
     })
-    const targetUrl = router.resolve(`/view/${meta.id}`).href
+    const routeTarget = {
+      path: `/view/${meta.id}`,
+      query: hl ? { highlight: hl } : undefined,
+    }
+    const targetUrl = router.resolve(routeTarget).href
     // Passing 'noopener' in windowFeatures makes window.open return null per HTML spec,
     // which previously triggered the fallback router.push on the homepage.
     const opened = window.open(targetUrl, '_blank')
     if (opened) {
       opened.opener = null
     } else {
-      await router.push(`/view/${meta.id}`)
+      await router.push(routeTarget)
     }
   } catch (err: any) {
     errorMsg.value = err?.message || '上传失败'
@@ -175,13 +182,22 @@ function onDrop(e: DragEvent) {
             </p>
           </div>
 
-          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <div>
               <label class="block text-xs font-medium text-slate-600 mb-1">可选水印文本</label>
               <input
                 v-model="watermark"
                 type="text"
                 placeholder="例如：内部资料 严禁外传"
+                class="w-full rounded-lg border border-slate-200 px-3 py-1.5 text-sm focus:border-slate-900 focus:outline-none"
+              />
+            </div>
+            <div>
+              <label class="block text-xs font-medium text-slate-600 mb-1">可选默认高亮文字</label>
+              <input
+                v-model="highlight"
+                type="text"
+                placeholder="例如：重要条款"
                 class="w-full rounded-lg border border-slate-200 px-3 py-1.5 text-sm focus:border-slate-900 focus:outline-none"
               />
             </div>

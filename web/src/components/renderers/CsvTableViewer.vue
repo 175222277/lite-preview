@@ -2,13 +2,18 @@
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { Search, X } from 'lucide-vue-next'
 import { getRawFileUrl, type FileMeta } from '@/api/client'
+import type { SearchOptions, SearchStatus } from '@/types/search'
+import { findTextMatches, type TextMatch } from '@/utils/textSearch'
 
 const props = defineProps<{
   meta: FileMeta
+  searchOptions?: SearchOptions
+  searchActive?: boolean
 }>()
 
 const emit = defineEmits<{
   (e: 'error'): void
+  (e: 'search-status', status: SearchStatus): void
 }>()
 
 const ROW_HEIGHT = 34
@@ -165,6 +170,146 @@ const totalTableWidth = computed(() => {
   return 64 + colWidths.value.reduce((sum, w) => sum + w, 0)
 })
 
+interface CsvCellMatch {
+  rowIdx: number // -1 for header row, >= 0 for filteredRows index
+  colIdx: number
+  start: number
+  end: number
+}
+
+interface CellHighlightSegment {
+  text: string
+  matched: boolean
+  active: boolean
+}
+
+const csvMatches = shallowRef<CsvCellMatch[]>([])
+const csvActiveIdx = ref(-1)
+
+const cellMatchLookup = computed(() => {
+  const map = new Map<string, Array<{ match: CsvCellMatch; globalIdx: number }>>()
+  csvMatches.value.forEach((m, idx) => {
+    const key = `${m.rowIdx}:${m.colIdx}`
+    let arr = map.get(key)
+    if (!arr) {
+      arr = []
+      map.set(key, arr)
+    }
+    arr.push({ match: m, globalIdx: idx })
+  })
+  return map
+})
+
+function getCellSegments(text: string, rowIdx: number, colIdx: number): CellHighlightSegment[] {
+  const opts = props.searchOptions
+  if (!opts?.query || !text) return [{ text, matched: false, active: false }]
+  const list = cellMatchLookup.value.get(`${rowIdx}:${colIdx}`)
+  if (!list || list.length === 0) return [{ text, matched: false, active: false }]
+
+  const segs: CellHighlightSegment[] = []
+  let cursor = 0
+  for (const { match, globalIdx } of list) {
+    const isActive = globalIdx === csvActiveIdx.value
+    if (!opts.highlightAll && !isActive) continue
+    if (match.start > cursor) {
+      segs.push({ text: text.slice(cursor, match.start), matched: false, active: false })
+    }
+    segs.push({
+      text: text.slice(match.start, match.end),
+      matched: true,
+      active: isActive,
+    })
+    cursor = match.end
+  }
+  if (cursor < text.length) {
+    segs.push({ text: text.slice(cursor), matched: false, active: false })
+  }
+  return segs.length > 0 ? segs : [{ text, matched: false, active: false }]
+}
+
+function emitCsvSearchStatus() {
+  const total = csvMatches.value.length
+  emit('search-status', {
+    supported: true,
+    total,
+    currentIndex: total > 0 && csvActiveIdx.value >= 0 ? csvActiveIdx.value + 1 : 0,
+  })
+}
+
+function recomputeCsvMatches(resetActive: boolean) {
+  const opts = props.searchOptions
+  if (!opts?.query || loading.value || headers.value.length === 0) {
+    csvMatches.value = []
+    csvActiveIdx.value = -1
+    emitCsvSearchStatus()
+    return
+  }
+
+  const collected: CsvCellMatch[] = []
+  headers.value.forEach((h, colIdx) => {
+    if (!h) return
+    for (const m of findTextMatches(h, opts)) {
+      collected.push({ rowIdx: -1, colIdx, start: m.start, end: m.end })
+    }
+  })
+
+  filteredRows.value.forEach((row, rIdx) => {
+    for (let cIdx = 0; cIdx < headers.value.length; cIdx++) {
+      const val = row[cIdx]
+      if (!val) continue
+      for (const m of findTextMatches(val, opts)) {
+        collected.push({ rowIdx: rIdx, colIdx: cIdx, start: m.start, end: m.end })
+      }
+    }
+  })
+
+  csvMatches.value = collected
+  if (collected.length === 0) {
+    csvActiveIdx.value = -1
+  } else if (resetActive || csvActiveIdx.value < 0) {
+    csvActiveIdx.value = 0
+    scrollToCsvMatch(0)
+  } else {
+    csvActiveIdx.value = Math.min(csvActiveIdx.value, collected.length - 1)
+  }
+  emitCsvSearchStatus()
+}
+
+function scrollToCsvMatch(idx: number) {
+  const m = csvMatches.value[idx]
+  const el = scrollRef.value
+  if (!m || !el) return
+  const targetTop = m.rowIdx < 0 ? 0 : Math.max(0, m.rowIdx * ROW_HEIGHT - viewportHeight.value * 0.35)
+  let colOffset = 64
+  for (let c = 0; c < m.colIdx; c++) {
+    colOffset += colWidths.value[c] || 120
+  }
+  const targetLeft = Math.max(0, colOffset - el.clientWidth * 0.3)
+  el.scrollTo({ top: targetTop, left: targetLeft, behavior: 'smooth' })
+  scrollTop.value = targetTop
+}
+
+function searchNext() {
+  const total = csvMatches.value.length
+  if (total === 0) return
+  csvActiveIdx.value = (csvActiveIdx.value + 1) % total
+  scrollToCsvMatch(csvActiveIdx.value)
+  emitCsvSearchStatus()
+}
+
+function searchPrev() {
+  const total = csvMatches.value.length
+  if (total === 0) return
+  csvActiveIdx.value = (csvActiveIdx.value - 1 + total) % total
+  scrollToCsvMatch(csvActiveIdx.value)
+  emitCsvSearchStatus()
+}
+
+defineExpose({
+  searchNext,
+  searchPrev,
+})
+
 function handleScroll() {
   if (scrollRef.value) {
     scrollTop.value = scrollRef.value.scrollTop
@@ -251,6 +396,27 @@ watch(scrollRef, (el, prev) => {
   }
 })
 
+watch(
+  () => [
+    props.searchOptions?.query,
+    props.searchOptions?.caseSensitive,
+    props.searchOptions?.matchDiacritics,
+    props.searchOptions?.wholeWord,
+    filteredRows.value,
+    loading.value,
+  ],
+  () => {
+    recomputeCsvMatches(true)
+  }
+)
+
+watch(
+  () => props.searchOptions?.highlightAll,
+  () => {
+    emitCsvSearchStatus()
+  }
+)
+
 onBeforeUnmount(() => {
   abortCtrl?.abort()
   resizeObserver?.disconnect()
@@ -333,7 +499,14 @@ onBeforeUnmount(() => {
               class="border-r border-slate-200 px-2.5 text-left font-semibold text-slate-700 truncate bg-slate-100"
               :title="h"
             >
-              {{ h }}
+              <template v-for="(seg, sIdx) in getCellSegments(h, -1, idx)" :key="sIdx">
+                <mark
+                  v-if="seg.matched"
+                  class="rounded-[2px] px-0"
+                  :class="seg.active ? 'bg-orange-600 text-white' : 'bg-yellow-300 text-slate-900'"
+                >{{ seg.text }}</mark>
+                <template v-else>{{ seg.text }}</template>
+              </template>
             </th>
           </tr>
         </thead>
@@ -355,7 +528,14 @@ onBeforeUnmount(() => {
               class="border-r border-slate-100 px-2.5 truncate"
               :title="row[colIdx] ?? ''"
             >
-              {{ row[colIdx] ?? '' }}
+              <template v-for="(seg, sIdx) in getCellSegments(row[colIdx] ?? '', startIdx + offset, colIdx)" :key="sIdx">
+                <mark
+                  v-if="seg.matched"
+                  class="rounded-[2px] px-0"
+                  :class="seg.active ? 'bg-orange-600 text-white' : 'bg-yellow-300 text-slate-900'"
+                >{{ seg.text }}</mark>
+                <template v-else>{{ seg.text }}</template>
+              </template>
             </td>
           </tr>
           <tr v-if="bottomSpacerHeight > 0" aria-hidden="true">

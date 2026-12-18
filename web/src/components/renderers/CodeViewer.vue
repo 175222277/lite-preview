@@ -1,9 +1,18 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { getRawFileUrl, type FileMeta } from '@/api/client'
+import { useDomSearch } from '@/composables/useDomSearch'
+import type { SearchOptions, SearchStatus } from '@/types/search'
+import { findTextMatches, type TextMatch } from '@/utils/textSearch'
 
 const props = defineProps<{
   meta: FileMeta
+  searchOptions?: SearchOptions
+  searchActive?: boolean
+}>()
+
+const emit = defineEmits<{
+  (e: 'search-status', status: SearchStatus): void
 }>()
 
 const SHIKI_MAX_BYTES = 500 * 1024
@@ -15,7 +24,131 @@ const truncatedNotice = ref('')
 const highlightedHtml = ref('')
 const useMonaco = ref(false)
 const monacoContainer = ref<HTMLElement | null>(null)
+const shikiContainer = ref<HTMLElement | null>(null)
+let monacoApi: typeof import('monaco-editor') | null = null
 let monacoEditor: any = null
+let monacoDecorations: any = null
+let monacoMatches: TextMatch[] = []
+let monacoActiveIdx = -1
+let monacoLastSig = ''
+
+const shikiReady = computed(() => !loading.value && !errorMsg.value && !useMonaco.value && Boolean(highlightedHtml.value))
+const { runSearch: runShikiSearch, clearSearch: clearShikiSearch, searchNext: shikiNext, searchPrev: shikiPrev } = useDomSearch({
+  containerRef: shikiContainer,
+  scrollHostRef: shikiContainer,
+  ready: shikiReady,
+  getSearchOptions: () => props.searchOptions,
+  emitStatus: (st) => {
+    if (!useMonaco.value) emit('search-status', st)
+  },
+})
+
+function updateMonacoDecorations() {
+  if (!monacoEditor || !monacoApi) return
+  const model = monacoEditor.getModel()
+  if (!model) return
+  const opts = props.searchOptions
+  const showAll = opts?.highlightAll ?? true
+
+  const decs: any[] = []
+  monacoMatches.forEach((m, idx) => {
+    const isActive = idx === monacoActiveIdx
+    if (!showAll && !isActive) return
+    const startPos = model.getPositionAt(m.start)
+    const endPos = model.getPositionAt(m.end)
+    decs.push({
+      range: new monacoApi!.Range(startPos.lineNumber, startPos.column, endPos.lineNumber, endPos.column),
+      options: {
+        inlineClassName: isActive ? 'monaco-hl-active' : 'monaco-hl-all',
+        overviewRuler: {
+          color: isActive ? '#ea580c' : '#facc15',
+          position: monacoApi!.editor.OverviewRulerLane.Center,
+        },
+      },
+    })
+  })
+
+  if (monacoDecorations) {
+    monacoDecorations.set(decs)
+  } else {
+    monacoDecorations = monacoEditor.createDecorationsCollection(decs)
+  }
+}
+
+function emitMonacoStatus() {
+  emit('search-status', {
+    supported: true,
+    total: monacoMatches.length,
+    currentIndex: monacoMatches.length > 0 && monacoActiveIdx >= 0 ? monacoActiveIdx + 1 : 0,
+  })
+}
+
+function revealMonacoMatch(idx: number) {
+  if (!monacoEditor || !monacoApi) return
+  const model = monacoEditor.getModel()
+  const m = monacoMatches[idx]
+  if (!model || !m) return
+  const startPos = model.getPositionAt(m.start)
+  const endPos = model.getPositionAt(m.end)
+  monacoEditor.revealRangeInCenter(
+    new monacoApi.Range(startPos.lineNumber, startPos.column, endPos.lineNumber, endPos.column)
+  )
+}
+
+function runMonacoSearch() {
+  if (!useMonaco.value || !monacoEditor) return
+  const model = monacoEditor.getModel()
+  const opts = props.searchOptions
+  if (!model || !opts || !opts.query) {
+    monacoMatches = []
+    monacoActiveIdx = -1
+    monacoLastSig = ''
+    monacoDecorations?.clear()
+    emitMonacoStatus()
+    return
+  }
+
+  const sig = JSON.stringify([opts.query, opts.caseSensitive, opts.matchDiacritics, opts.wholeWord])
+  if (sig !== monacoLastSig) {
+    monacoLastSig = sig
+    monacoMatches = findTextMatches(model.getValue(), opts)
+    monacoActiveIdx = monacoMatches.length > 0 ? 0 : -1
+    updateMonacoDecorations()
+    if (monacoActiveIdx >= 0) revealMonacoMatch(monacoActiveIdx)
+  } else {
+    updateMonacoDecorations()
+  }
+  emitMonacoStatus()
+}
+
+function searchNext() {
+  if (useMonaco.value) {
+    if (monacoMatches.length === 0) return
+    monacoActiveIdx = (monacoActiveIdx + 1) % monacoMatches.length
+    updateMonacoDecorations()
+    revealMonacoMatch(monacoActiveIdx)
+    emitMonacoStatus()
+    return
+  }
+  shikiNext()
+}
+
+function searchPrev() {
+  if (useMonaco.value) {
+    if (monacoMatches.length === 0) return
+    monacoActiveIdx = (monacoActiveIdx - 1 + monacoMatches.length) % monacoMatches.length
+    updateMonacoDecorations()
+    revealMonacoMatch(monacoActiveIdx)
+    emitMonacoStatus()
+    return
+  }
+  shikiPrev()
+}
+
+defineExpose({
+  searchNext,
+  searchPrev,
+})
 
 function guessLang(filename: string): string {
   const ext = filename.toLowerCase().split('.').pop() || ''
@@ -50,6 +183,12 @@ async function fetchTextContent(): Promise<string> {
 }
 
 async function loadCode() {
+  clearShikiSearch()
+  monacoMatches = []
+  monacoActiveIdx = -1
+  monacoLastSig = ''
+  monacoDecorations?.clear()
+  monacoDecorations = null
   loading.value = true
   errorMsg.value = ''
   truncatedNotice.value = ''
@@ -76,10 +215,13 @@ async function loadCode() {
         })
       }
       loading.value = false
+      await nextTick()
+      runShikiSearch(true)
     } else {
       useMonaco.value = true
       loading.value = false
       const monaco = await import('monaco-editor')
+      monacoApi = monaco
       await new Promise((r) => setTimeout(r, 0))
       if (monacoContainer.value) {
         monacoEditor = monaco.editor.create(monacoContainer.value, {
@@ -91,6 +233,7 @@ async function loadCode() {
           scrollBeyondLastLine: false,
           fontSize: 13,
         })
+        runMonacoSearch()
       }
     }
   } catch (err: any) {
@@ -101,7 +244,20 @@ async function loadCode() {
 
 onMounted(loadCode)
 watch(() => props.meta.id, loadCode)
+watch(
+  () => [
+    props.searchOptions?.query,
+    props.searchOptions?.highlightAll,
+    props.searchOptions?.caseSensitive,
+    props.searchOptions?.matchDiacritics,
+    props.searchOptions?.wholeWord,
+  ],
+  () => {
+    if (useMonaco.value) runMonacoSearch()
+  }
+)
 onBeforeUnmount(() => {
+  monacoDecorations?.clear()
   monacoEditor?.dispose()
 })
 </script>
@@ -118,6 +274,6 @@ onBeforeUnmount(() => {
       {{ errorMsg }}
     </div>
     <div v-else-if="useMonaco" ref="monacoContainer" class="flex-1 w-full" />
-    <div v-else class="flex-1 overflow-auto p-5 text-sm leading-relaxed" v-html="highlightedHtml" />
+    <div v-else ref="shikiContainer" class="flex-1 overflow-auto p-5 text-sm leading-relaxed" v-html="highlightedHtml" />
   </div>
 </template>

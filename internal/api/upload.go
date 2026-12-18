@@ -8,6 +8,8 @@ import (
 	"mime"
 	"mime/multipart"
 	"net/http"
+	"net/url"
+	"strconv"
 	"strings"
 
 	"github.com/gin-gonic/gin"
@@ -35,6 +37,7 @@ func (h *Handler) handleUpload(c *gin.Context) {
 
 	var (
 		watermark = strings.TrimSpace(c.Query("watermark"))
+		hlOpts    = extractHighlightFromQuery(c)
 		meta      *model.FileMeta
 		fileFound bool
 	)
@@ -61,6 +64,9 @@ func (h *Handler) handleUpload(c *gin.Context) {
 			if s := strings.TrimSpace(string(b)); s != "" {
 				watermark = s
 			}
+			continue
+		}
+		if applyHighlightMultipartField(&hlOpts, formName, part) {
 			continue
 		}
 
@@ -111,7 +117,7 @@ func (h *Handler) handleUpload(c *gin.Context) {
 		h.svc.PrewarmPDF(meta.ID, meta.Watermark)
 	}
 
-	c.JSON(http.StatusOK, toUploadResponse(meta, h.cfg.CtxPath))
+	c.JSON(http.StatusOK, toUploadResponseWithHighlight(meta, h.cfg.CtxPath, hlOpts))
 }
 
 // handleUploadCheck handles POST /api/v1/upload/check for instant-upload deduplication.
@@ -156,7 +162,7 @@ func (h *Handler) handleUploadCheck(c *gin.Context) {
 		h.svc.PrewarmPDF(meta.ID, meta.Watermark)
 	}
 
-	resp := toUploadResponse(meta, h.cfg.CtxPath)
+	resp := toUploadResponseWithHighlight(meta, h.cfg.CtxPath, req.HighlightOptions)
 	c.JSON(http.StatusOK, model.UploadCheckResponse{
 		Hit:  true,
 		File: &resp,
@@ -173,6 +179,7 @@ func (h *Handler) handleOnlinePreview(c *gin.Context) {
 
 	targetURL := decodeURLParam(rawParam)
 	watermark := strings.TrimSpace(c.Query("watermark"))
+	hlOpts := extractHighlightFromQuery(c)
 
 	meta, err := h.svc.IngestURL(c.Request.Context(), targetURL, watermark)
 	if err != nil {
@@ -191,7 +198,7 @@ func (h *Handler) handleOnlinePreview(c *gin.Context) {
 		return
 	}
 
-	c.Redirect(http.StatusFound, h.cfg.CtxPath+"/view/"+meta.ID)
+	c.Redirect(http.StatusFound, buildPreviewURL(h.cfg.CtxPath, meta.ID, hlOpts))
 }
 
 func decodeURLParam(v string) string {
@@ -218,6 +225,11 @@ func decodeURLParam(v string) string {
 }
 
 func toUploadResponse(meta *model.FileMeta, ctxPath string) model.UploadResponse {
+	return toUploadResponseWithHighlight(meta, ctxPath, model.HighlightOptions{})
+}
+
+func toUploadResponseWithHighlight(meta *model.FileMeta, ctxPath string, hl model.HighlightOptions) model.UploadResponse {
+	highlight := strings.TrimSpace(hl.Highlight)
 	return model.UploadResponse{
 		ID:            meta.ID,
 		Filename:      meta.Filename,
@@ -226,6 +238,86 @@ func toUploadResponse(meta *model.FileMeta, ctxPath string) model.UploadResponse
 		Mode:          meta.Mode,
 		CanConvertPDF: meta.CanConvertPDF,
 		Watermark:     meta.Watermark,
-		PreviewURL:    ctxPath + "/view/" + meta.ID,
+		Highlight:     highlight,
+		PreviewURL:    buildPreviewURL(ctxPath, meta.ID, hl),
 	}
+}
+
+func buildPreviewURL(ctxPath, id string, hl model.HighlightOptions) string {
+	base := ctxPath + "/view/" + id
+	keyword := strings.TrimSpace(hl.Highlight)
+	if keyword == "" {
+		return base
+	}
+	q := url.Values{}
+	q.Set("highlight", keyword)
+	if hl.HighlightAll != nil {
+		q.Set("highlightAll", strconv.FormatBool(*hl.HighlightAll))
+	}
+	if hl.CaseSensitive != nil {
+		q.Set("caseSensitive", strconv.FormatBool(*hl.CaseSensitive))
+	}
+	if hl.MatchDiacritics != nil {
+		q.Set("matchDiacritics", strconv.FormatBool(*hl.MatchDiacritics))
+	}
+	if hl.WholeWord != nil {
+		q.Set("wholeWord", strconv.FormatBool(*hl.WholeWord))
+	}
+	return base + "?" + q.Encode()
+}
+
+func extractHighlightFromQuery(c *gin.Context) model.HighlightOptions {
+	return model.HighlightOptions{
+		Highlight:       strings.TrimSpace(c.Query("highlight")),
+		HighlightAll:    parseOptionalBool(c.Query("highlightAll")),
+		CaseSensitive:   parseOptionalBool(c.Query("caseSensitive")),
+		MatchDiacritics: parseOptionalBool(c.Query("matchDiacritics")),
+		WholeWord:       parseOptionalBool(c.Query("wholeWord")),
+	}
+}
+
+func applyHighlightMultipartField(opts *model.HighlightOptions, field string, part *multipart.Part) bool {
+	switch field {
+	case "highlight", "highlightAll", "caseSensitive", "matchDiacritics", "wholeWord":
+		b, _ := io.ReadAll(io.LimitReader(part, 1024))
+		_ = part.Close()
+		val := strings.TrimSpace(string(b))
+		switch field {
+		case "highlight":
+			if val != "" {
+				opts.Highlight = val
+			}
+		case "highlightAll":
+			if p := parseOptionalBool(val); p != nil {
+				opts.HighlightAll = p
+			}
+		case "caseSensitive":
+			if p := parseOptionalBool(val); p != nil {
+				opts.CaseSensitive = p
+			}
+		case "matchDiacritics":
+			if p := parseOptionalBool(val); p != nil {
+				opts.MatchDiacritics = p
+			}
+		case "wholeWord":
+			if p := parseOptionalBool(val); p != nil {
+				opts.WholeWord = p
+			}
+		}
+		return true
+	default:
+		return false
+	}
+}
+
+func parseOptionalBool(raw string) *bool {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil
+	}
+	b, err := strconv.ParseBool(raw)
+	if err != nil {
+		return nil
+	}
+	return &b
 }

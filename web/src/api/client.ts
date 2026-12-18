@@ -33,6 +33,7 @@ export interface FileMeta {
   mode: PreviewMode
   canConvertPdf: boolean
   watermark?: string
+  highlight?: string
   status?: string
   previewUrl?: string
 }
@@ -50,6 +51,34 @@ export interface PublicConfig {
   enableUploadUi: boolean
   maxUploadSizeMb: number
   enableDwgPlugin: boolean
+  ocrAvailable?: boolean
+}
+
+export interface OCRWord {
+  text: string
+  x: number
+  y: number
+  w: number
+  h: number
+  start: number
+  end: number
+}
+
+export interface OCRPageResult {
+  pageNum: number
+  width: number
+  height: number
+  text: string
+  words: OCRWord[]
+}
+
+export interface OCRJobStatus {
+  available: boolean
+  status: 'idle' | 'running' | 'done' | 'error' | 'unavailable'
+  totalPages: number
+  completedPages: number
+  error?: string
+  pages?: OCRPageResult[]
 }
 
 export function getCtxPath(): string {
@@ -80,9 +109,30 @@ export function getPdfFileUrl(
 export async function fetchPublicConfig(): Promise<PublicConfig> {
   const res = await fetch(apiUrl('/api/v1/config'))
   if (!res.ok) {
-    return { enableUploadUi: true, maxUploadSizeMb: 1024, enableDwgPlugin: false }
+    return { enableUploadUi: true, maxUploadSizeMb: 1024, enableDwgPlugin: false, ocrAvailable: false }
   }
   return res.json()
+}
+
+export async function fetchOcrStatus(id: string, sincePage = 0): Promise<OCRJobStatus> {
+  const qs = sincePage > 0 ? `?sincePage=${sincePage}` : ''
+  const res = await fetch(apiUrl(`/api/v1/file/${encodeURIComponent(id)}/ocr${qs}`))
+  const data = await res.json().catch(() => ({}))
+  if (!res.ok) {
+    throw new Error(data.error || `获取 OCR 状态失败 (HTTP ${res.status})`)
+  }
+  return data as OCRJobStatus
+}
+
+export async function startOcrJob(id: string): Promise<OCRJobStatus> {
+  const res = await fetch(apiUrl(`/api/v1/file/${encodeURIComponent(id)}/ocr`), {
+    method: 'POST',
+  })
+  const data = await res.json().catch(() => ({}))
+  if (!res.ok) {
+    throw new Error(data.error || `启动 OCR 识别失败 (HTTP ${res.status})`)
+  }
+  return data as OCRJobStatus
 }
 
 export interface UploadProgress {
@@ -105,7 +155,7 @@ class UploadCheckAbortError extends Error {
 }
 
 async function checkUploadCache(
-  payload: { sha256: string; size: number; filename: string; watermark?: string },
+  payload: { sha256: string; size: number; filename: string; watermark?: string; highlight?: string },
   apiKey?: string
 ): Promise<FileMeta | null> {
   const headers: Record<string, string> = {
@@ -142,6 +192,7 @@ export async function uploadFile(
   file: File,
   opts?: {
     watermark?: string
+    highlight?: string
     apiKey?: string
     onProgress?: (progress: UploadProgress) => void
   }
@@ -158,6 +209,7 @@ export async function uploadFile(
         size: file.size,
         filename: file.name,
         watermark: opts?.watermark,
+        highlight: opts?.highlight,
       },
       opts?.apiKey
     )
@@ -174,6 +226,9 @@ export async function uploadFile(
   const form = new FormData()
   if (opts?.watermark) {
     form.append('watermark', opts.watermark)
+  }
+  if (opts?.highlight) {
+    form.append('highlight', opts.highlight)
   }
   form.append('file', file)
 

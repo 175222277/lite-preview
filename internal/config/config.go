@@ -30,6 +30,11 @@ type Config struct {
 	DefaultWatermark     string
 	EnableDWGPlugin      bool
 	CORSAllowOrigin      string
+	EnableOCR            bool
+	OCRLangs             string
+	OCRDPI               int
+	OCRConcurrency       int
+	OCRMaxPages          int
 }
 
 // Load reads configuration from environment variables with low-memory defaults.
@@ -57,6 +62,11 @@ func Load() *Config {
 		DefaultWatermark:     strings.TrimSpace(os.Getenv("DEFAULT_WATERMARK")),
 		EnableDWGPlugin:      getEnvBool("ENABLE_DWG_PLUGIN", false),
 		CORSAllowOrigin:      getEnv("CORS_ALLOW_ORIGIN", ""),
+		EnableOCR:            getEnvBool("ENABLE_OCR", true),
+		OCRLangs:             getEnv("OCR_LANGS", "chi_sim+eng"),
+		OCRDPI:               int(getEnvInt64("OCR_DPI", 150)),
+		OCRConcurrency:       int(getEnvInt64("OCR_CONCURRENCY", 1)),
+		OCRMaxPages:          int(getEnvInt64("OCR_MAX_PAGES", 200)),
 	}
 }
 

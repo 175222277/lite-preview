@@ -13,6 +13,7 @@ import (
 	"os"
 	"path"
 	"strings"
+	"sync"
 	"time"
 
 	"golang.org/x/sync/singleflight"
@@ -23,6 +24,7 @@ import (
 	"lite-preview/internal/detector"
 	"lite-preview/internal/gotenberg"
 	"lite-preview/internal/model"
+	"lite-preview/internal/ocr"
 	"lite-preview/internal/security"
 )
 
@@ -49,6 +51,11 @@ type PreviewService struct {
 
 	convertGroup singleflight.Group
 	convertSem   chan struct{}
+
+	ocrEngine *ocr.Engine
+	ocrSem    chan struct{}
+	ocrMu     sync.Mutex
+	ocrJobs   map[string]*ocrJob
 }
 
 // NewPreviewService constructs the core preview orchestration service.
@@ -63,6 +70,10 @@ func NewPreviewService(
 	if conc <= 0 {
 		conc = 2
 	}
+	ocrConc := cfg.OCRConcurrency
+	if ocrConc <= 0 {
+		ocrConc = 1
+	}
 	return &PreviewService{
 		cfg:        cfg,
 		store:      store,
@@ -71,6 +82,9 @@ func NewPreviewService(
 		archiveVFS: vfs,
 		safeHTTP:   security.NewSafeHTTPClientWithPolicy(cfg.GotenbergTimeout, urlPolicyFromConfig(cfg)),
 		convertSem: make(chan struct{}, conc),
+		ocrEngine:  ocr.NewEngine(cfg.EnableOCR, cfg.OCRLangs, cfg.OCRDPI),
+		ocrSem:     make(chan struct{}, ocrConc),
+		ocrJobs:    make(map[string]*ocrJob),
 	}
 }
 

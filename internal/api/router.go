@@ -54,6 +54,8 @@ func NewRouter(cfg *config.Config, svc *service.PreviewService) *gin.Engine {
 		v1.GET("/preview/:id/meta", h.handleGetMeta)
 		v1.GET("/file/:id/raw", h.handleServeRaw)
 		v1.GET("/file/:id/pdf", h.handleServePDF)
+		v1.GET("/file/:id/ocr", h.handleGetOCR)
+		v1.POST("/file/:id/ocr", h.handleStartOCR)
 		v1.GET("/archive/:id/tree", h.handleArchiveTree)
 		v1.POST("/archive/:id/extract", h.handleArchiveExtract)
 	}
@@ -69,6 +71,7 @@ func (h *Handler) handlePublicConfig(c *gin.Context) {
 		EnableUploadUI:  h.cfg.EnableUploadUI,
 		MaxUploadSizeMB: h.cfg.MaxUploadSizeMB,
 		EnableDWGPlugin: h.cfg.EnableDWGPlugin,
+		OCRAvailable:    h.svc.OCRAvailable(),
 	})
 }
 

@@ -1,9 +1,12 @@
 <script setup lang="ts">
-import { onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import PostalMime from 'postal-mime'
 import MsgReader from '@kenjiuno/msgreader'
 import { Paperclip } from 'lucide-vue-next'
 import { getRawFileUrl, type FileMeta } from '@/api/client'
+import { useDomSearch } from '@/composables/useDomSearch'
+import type { SearchOptions, SearchStatus } from '@/types/search'
+import { findTextMatches } from '@/utils/textSearch'
 
 interface ParsedAttachment {
   filename: string
@@ -16,24 +19,165 @@ interface ParsedEmail {
   from: string
   to: string
   date: string
-  htmlSrcdoc: string
+  rawHtml: string
   text: string
   attachments: ParsedAttachment[]
 }
 
 const props = defineProps<{
   meta: FileMeta
+  searchOptions?: SearchOptions
+  searchActive?: boolean
+}>()
+
+const emit = defineEmits<{
+  (e: 'search-status', status: SearchStatus): void
 }>()
 
 const loading = ref(true)
 const errorMsg = ref('')
 const email = ref<ParsedEmail | null>(null)
+const preRef = ref<HTMLElement | null>(null)
+const htmlIframeSrc = ref('')
+const htmlTotal = ref(0)
+const htmlActiveIdx = ref(-1)
+let activeHtmlBlobUrl = ''
 
-function wrapSandboxedHtml(rawHtml: string): string {
-  return `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data: blob:;"><style>body{font-family:system-ui,-apple-system,sans-serif;padding:20px;margin:0;color:#1e293b;line-height:1.6;}img{max-width:100%;height:auto;}</style></head><body>${rawHtml}</body></html>`
+const plainTextReady = computed(() => !loading.value && !errorMsg.value && Boolean(email.value && !email.value.rawHtml))
+const { runSearch: runPlainSearch, clearSearch: clearPlainSearch, searchNext: plainNext, searchPrev: plainPrev } = useDomSearch({
+  containerRef: preRef,
+  scrollHostRef: preRef,
+  ready: plainTextReady,
+  getSearchOptions: () => props.searchOptions,
+  emitStatus: (st) => {
+    if (email.value && !email.value.rawHtml) emit('search-status', st)
+  },
+})
+
+function revokeHtmlBlob() {
+  if (activeHtmlBlobUrl) {
+    URL.revokeObjectURL(activeHtmlBlobUrl)
+    activeHtmlBlobUrl = ''
+  }
 }
 
+function wrapSandboxedHtml(rawHtml: string, highlightAll: boolean): string {
+  const hlBg = highlightAll ? '#fde047' : 'transparent'
+  const hlColor = highlightAll ? '#0f172a' : 'inherit'
+  return `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data: blob:;"><style>body{font-family:system-ui,-apple-system,sans-serif;padding:20px;margin:0;color:#1e293b;line-height:1.6;}img{max-width:100%;height:auto;}mark.lp-hl-mark{background-color:${hlBg};color:${hlColor};border-radius:2px;padding:0;}mark.lp-hl-mark:target{background-color:#ea580c;color:#ffffff;}</style></head><body>${rawHtml}</body></html>`
+}
+
+function highlightEmailHtml(rawHtml: string, opts?: SearchOptions): { html: string; total: number } {
+  if (!opts?.query || typeof DOMParser === 'undefined') {
+    return { html: rawHtml, total: 0 }
+  }
+  const doc = new DOMParser().parseFromString(rawHtml, 'text/html')
+  if (!doc.body) return { html: rawHtml, total: 0 }
+
+  const walker = doc.createTreeWalker(doc.body, NodeFilter.SHOW_TEXT)
+  const textNodes: Text[] = []
+  for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+    const parentTag = n.parentElement?.tagName
+    if (parentTag === 'SCRIPT' || parentTag === 'STYLE') continue
+    if (n.nodeValue) textNodes.push(n as Text)
+  }
+
+  let matchCounter = 0
+  for (const node of textNodes) {
+    const raw = node.nodeValue || ''
+    const matches = findTextMatches(raw, opts)
+    if (matches.length === 0) continue
+
+    const frag = doc.createDocumentFragment()
+    let cursor = 0
+    for (const m of matches) {
+      if (m.start > cursor) {
+        frag.append(raw.slice(cursor, m.start))
+      }
+      const mark = doc.createElement('mark')
+      mark.className = 'lp-hl-mark'
+      mark.id = `lp-hl-${matchCounter}`
+      mark.textContent = raw.slice(m.start, m.end)
+      frag.append(mark)
+      matchCounter++
+      cursor = m.end
+    }
+    if (cursor < raw.length) {
+      frag.append(raw.slice(cursor))
+    }
+    node.replaceWith(frag)
+  }
+
+  return { html: doc.body.innerHTML, total: matchCounter }
+}
+
+function rebuildHtmlBlob(jumpToFirst: boolean) {
+  if (!email.value?.rawHtml) return
+  revokeHtmlBlob()
+  const opts = props.searchOptions
+  const { html: bodyHtml, total } = highlightEmailHtml(email.value.rawHtml, opts)
+  const fullHtml = wrapSandboxedHtml(bodyHtml, opts?.highlightAll ?? true)
+  activeHtmlBlobUrl = URL.createObjectURL(new Blob([fullHtml], { type: 'text/html;charset=utf-8' }))
+
+  htmlTotal.value = total
+  if (total === 0) {
+    htmlActiveIdx.value = -1
+    htmlIframeSrc.value = activeHtmlBlobUrl
+  } else {
+    if (jumpToFirst || htmlActiveIdx.value < 0 || htmlActiveIdx.value >= total) {
+      htmlActiveIdx.value = 0
+    }
+    htmlIframeSrc.value = `${activeHtmlBlobUrl}#lp-hl-${htmlActiveIdx.value}`
+  }
+
+  emit('search-status', {
+    supported: true,
+    total,
+    currentIndex: total > 0 && htmlActiveIdx.value >= 0 ? htmlActiveIdx.value + 1 : 0,
+  })
+}
+
+function searchNext() {
+  if (email.value?.rawHtml) {
+    if (htmlTotal.value === 0 || !activeHtmlBlobUrl) return
+    htmlActiveIdx.value = (htmlActiveIdx.value + 1) % htmlTotal.value
+    htmlIframeSrc.value = `${activeHtmlBlobUrl}#lp-hl-${htmlActiveIdx.value}`
+    emit('search-status', {
+      supported: true,
+      total: htmlTotal.value,
+      currentIndex: htmlActiveIdx.value + 1,
+    })
+    return
+  }
+  plainNext()
+}
+
+function searchPrev() {
+  if (email.value?.rawHtml) {
+    if (htmlTotal.value === 0 || !activeHtmlBlobUrl) return
+    htmlActiveIdx.value = (htmlActiveIdx.value - 1 + htmlTotal.value) % htmlTotal.value
+    htmlIframeSrc.value = `${activeHtmlBlobUrl}#lp-hl-${htmlActiveIdx.value}`
+    emit('search-status', {
+      supported: true,
+      total: htmlTotal.value,
+      currentIndex: htmlActiveIdx.value + 1,
+    })
+    return
+  }
+  plainPrev()
+}
+
+defineExpose({
+  searchNext,
+  searchPrev,
+})
+
 async function parseEmail() {
+  clearPlainSearch()
+  revokeHtmlBlob()
+  htmlIframeSrc.value = ''
+  htmlTotal.value = 0
+  htmlActiveIdx.value = -1
   loading.value = true
   errorMsg.value = ''
   if (email.value) {
@@ -65,7 +209,7 @@ async function parseEmail() {
         from: data.senderName ? `${data.senderName} <${data.senderEmail || ''}>` : (data.senderEmail || '-'),
         to: (data.recipients || []).map((r: any) => r.name || r.email).join(', ') || '-',
         date: data.messageDeliveryTime || data.creationTime || '-',
-        htmlSrcdoc: rawHtml ? wrapSandboxedHtml(rawHtml) : '',
+        rawHtml,
         text: data.body || '',
         attachments: atts,
       }
@@ -92,7 +236,7 @@ async function parseEmail() {
         from: fmtAddr(parsed.from),
         to: (parsed.to || []).map(fmtAddr).join(', ') || '-',
         date: parsed.date || '-',
-        htmlSrcdoc: parsed.html ? wrapSandboxedHtml(parsed.html) : '',
+        rawHtml: parsed.html || '',
         text: parsed.text || '',
         attachments: atts,
       }
@@ -101,11 +245,41 @@ async function parseEmail() {
     errorMsg.value = err?.message || '邮件解析失败'
   } finally {
     loading.value = false
+    await nextTick()
+    if (email.value?.rawHtml) {
+      rebuildHtmlBlob(true)
+    } else if (email.value) {
+      runPlainSearch(true)
+    }
   }
 }
 
 onMounted(parseEmail)
 watch(() => props.meta.id, parseEmail)
+watch(
+  () => [
+    props.searchOptions?.query,
+    props.searchOptions?.highlightAll,
+    props.searchOptions?.caseSensitive,
+    props.searchOptions?.matchDiacritics,
+    props.searchOptions?.wholeWord,
+  ],
+  (
+    [q, , cs, md, ww],
+    [pq, , pcs, pmd, pww]
+  ) => {
+    if (email.value?.rawHtml) {
+      const queryChanged = q !== pq || cs !== pcs || md !== pmd || ww !== pww
+      rebuildHtmlBlob(queryChanged)
+    }
+  }
+)
+onBeforeUnmount(() => {
+  revokeHtmlBlob()
+  if (email.value) {
+    for (const a of email.value.attachments) URL.revokeObjectURL(a.url)
+  }
+})
 </script>
 
 <template>
@@ -134,14 +308,14 @@ watch(() => props.meta.id, parseEmail)
 
       <div class="flex-1 min-h-0">
         <iframe
-          v-if="email.htmlSrcdoc"
+          v-if="email.rawHtml"
           sandbox=""
           csp="default-src 'none'; style-src 'unsafe-inline'; img-src data: blob:;"
-          :srcdoc="email.htmlSrcdoc"
+          :src="htmlIframeSrc"
           class="w-full h-full border-0"
           title="Sandboxed Email Body"
         />
-        <pre v-else class="h-full overflow-auto p-6 text-sm text-slate-800 whitespace-pre-wrap font-sans">{{ email.text }}</pre>
+        <pre v-else ref="preRef" class="h-full overflow-auto p-6 text-sm text-slate-800 whitespace-pre-wrap font-sans">{{ email.text }}</pre>
       </div>
     </template>
   </div>

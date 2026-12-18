@@ -99,6 +99,13 @@ const primaryMethods = computed<PrimaryMethodDoc[]>(() => {
           desc: '可选水印文本',
         },
         {
+          name: 'highlight',
+          in: 'Query',
+          type: 'string',
+          required: false,
+          desc: '可选默认检索高亮文字（透传至 /view/:id?highlight=...；可搭配 highlightAll、caseSensitive、matchDiacritics、wholeWord）',
+        },
+        {
           name: 'api_key',
           in: 'Query',
           type: 'string',
@@ -144,6 +151,13 @@ const primaryMethods = computed<PrimaryMethodDoc[]>(() => {
           type: 'string',
           required: false,
           desc: '可选水印文本（也支持通过 Query 参数 ?watermark= 传入）',
+        },
+        {
+          name: 'highlight',
+          in: 'FormData',
+          type: 'string',
+          required: false,
+          desc: '可选默认检索高亮文字（返回 previewUrl 将自动附带 ?highlight=...；支持同步传入 highlightAll/caseSensitive/matchDiacritics/wholeWord）',
         },
         {
           name: 'X-API-Key',
@@ -319,7 +333,7 @@ const extraEndpoints = computed<EndpointDoc[]>(() => [
     summary: '获取公开功能开关与上传大小限制；另提供 GET /healthz 检查服务与 Gotenberg 状态。',
     inputs: [],
     outputTitle: '200 OK · application/json',
-    outputExample: `// GET /api/v1/config\n{\n  "enableUploadUi": true,\n  "maxUploadSizeMb": ${props.maxUploadSizeMb},\n  "enableDwgPlugin": false\n}\n\n// GET /healthz\n{ "status": "ok" }`,
+    outputExample: `// GET /api/v1/config\n{\n  "enableUploadUi": true,\n  "maxUploadSizeMb": ${props.maxUploadSizeMb},\n  "enableDwgPlugin": false,\n  "ocrAvailable": true\n}\n\n// GET /healthz\n{ "status": "ok" }`,
     errors: [{ status: '503', desc: '/healthz 在 Gotenberg 异常时返回 status: "degraded"' }],
     curl: (base) => `curl "${base}/api/v1/config" && curl "${base}/healthz"`,
   },

@@ -41,7 +41,12 @@ RUN if [ -n "${DEBIAN_MIRROR}" ]; then \
         /etc/apt/sources.list /etc/apt/sources.list.d/*.sources /etc/apt/sources.list.d/*.list 2>/dev/null || true; \
     fi && \
     apt-get update && \
-    apt-get install -y --no-install-recommends fonts-noto-cjk && \
+    apt-get install -y --no-install-recommends \
+      fonts-noto-cjk \
+      poppler-utils \
+      tesseract-ocr \
+      tesseract-ocr-chi-sim \
+      tesseract-ocr-eng && \
     rm -rf /var/lib/apt/lists/* && \
     fc-cache -f && \
     mkdir -p /data/cache && \
@@ -76,7 +81,12 @@ ENV API_BIND_IP=127.0.0.1 \
     MAX_UPLOAD_SIZE_MB=1024 \
     MAX_ARCHIVE_ENTRY_SIZE_MB=300 \
     MAX_ARCHIVE_TOTAL_SIZE_MB=1024 \
-    ENABLE_URL_FETCH=false
+    ENABLE_URL_FETCH=false \
+    ENABLE_OCR=true \
+    OCR_LANGS=chi_sim+eng \
+    OCR_DPI=150 \
+    OCR_CONCURRENCY=1 \
+    OCR_MAX_PAGES=200
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
   CMD curl -fsS http://127.0.0.1:8080/healthz || exit 1

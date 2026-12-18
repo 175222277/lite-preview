@@ -1,10 +1,17 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { fetchFileMeta, type FileMeta } from '@/api/client'
 import { resolveRenderer } from '@/registry/renderers'
 import TopToolbar from '@/components/TopToolbar.vue'
+import PreviewSearchBar from '@/components/PreviewSearchBar.vue'
 import WatermarkLayer from '@/components/WatermarkLayer.vue'
+import {
+  createDefaultSearchOptions,
+  createDefaultSearchStatus,
+  type SearchOptions,
+  type SearchStatus,
+} from '@/types/search'
 
 const props = defineProps<{
   id?: string
@@ -22,6 +29,54 @@ const excelAsPdf = ref(false)
 const docxAsPdf = ref(false)
 const htmlAsCode = ref(false)
 const forcePdfFallback = ref(false)
+const rendererRef = ref<any>(null)
+
+function readQueryString(val: unknown): string {
+  if (typeof val === 'string') return val.trim()
+  if (Array.isArray(val) && typeof val[0] === 'string') return val[0].trim()
+  return ''
+}
+
+function readQueryBool(val: unknown, fallback: boolean): boolean {
+  const s = readQueryString(val).toLowerCase()
+  if (s === 'true' || s === '1') return true
+  if (s === 'false' || s === '0') return false
+  return fallback
+}
+
+function parseInitialSearchFromRoute(): SearchOptions {
+  return createDefaultSearchOptions({
+    query: readQueryString(route.query.highlight),
+    highlightAll: readQueryBool(route.query.highlightAll, true),
+    caseSensitive: readQueryBool(route.query.caseSensitive, false),
+    matchDiacritics: readQueryBool(route.query.matchDiacritics, false),
+    wholeWord: readQueryBool(route.query.wholeWord, false),
+  })
+}
+
+const searchOptions = ref<SearchOptions>(parseInitialSearchFromRoute())
+const searchOpen = ref(Boolean(searchOptions.value.query))
+const searchStatus = ref<SearchStatus>(createDefaultSearchStatus())
+
+const SEARCHABLE_MODES = new Set([
+  'pdf',
+  'office_pdf',
+  'docx',
+  'code',
+  'markdown',
+  'excel',
+  'html',
+  'email',
+])
+
+const effectiveMode = computed(() => {
+  if (!meta.value) return ''
+  if (meta.value.mode === 'excel' && excelAsPdf.value) return 'office_pdf'
+  if (meta.value.mode === 'docx' && (docxAsPdf.value || forcePdfFallback.value)) return 'office_pdf'
+  if (meta.value.mode === 'psd' && forcePdfFallback.value) return 'office_pdf'
+  if (meta.value.mode === 'html' && htmlAsCode.value) return 'code'
+  return meta.value.mode
+})
 
 const useSinglePageExcelPdf = computed(() => {
   if (!meta.value || meta.value.mode !== 'excel' || !excelAsPdf.value) return false
@@ -55,6 +110,7 @@ async function loadMeta() {
   docxAsPdf.value = false
   htmlAsCode.value = false
   forcePdfFallback.value = false
+  searchStatus.value = createDefaultSearchStatus()
   try {
     meta.value = await fetchFileMeta(effectiveId.value)
   } catch (err: any) {
@@ -65,8 +121,56 @@ async function loadMeta() {
   }
 }
 
-onMounted(loadMeta)
+function handleGlobalKeydown(e: KeyboardEvent) {
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') {
+    e.preventDefault()
+    searchOpen.value = true
+  } else if (e.key === 'F3' && searchOpen.value) {
+    e.preventDefault()
+    if (e.shiftKey) {
+      rendererRef.value?.searchPrev?.()
+    } else {
+      rendererRef.value?.searchNext?.()
+    }
+  }
+}
+
+watch(effectiveMode, (mode) => {
+  if (mode && !SEARCHABLE_MODES.has(mode)) {
+    searchStatus.value = {
+      supported: false,
+      unsupportedHint: '当前文件格式暂不支持页内文字检索高亮',
+      total: 0,
+      currentIndex: 0,
+    }
+  } else {
+    searchStatus.value = createDefaultSearchStatus()
+  }
+})
+
+watch(
+  () => [
+    route.query.highlight,
+    route.query.highlightAll,
+    route.query.caseSensitive,
+    route.query.matchDiacritics,
+    route.query.wholeWord,
+  ],
+  () => {
+    const next = parseInitialSearchFromRoute()
+    searchOptions.value = next
+    if (next.query) searchOpen.value = true
+  }
+)
+
+onMounted(() => {
+  void loadMeta()
+  window.addEventListener('keydown', handleGlobalKeydown)
+})
 watch(effectiveId, loadMeta)
+onBeforeUnmount(() => {
+  window.removeEventListener('keydown', handleGlobalKeydown)
+})
 </script>
 
 <template>
@@ -78,12 +182,27 @@ watch(effectiveId, loadMeta)
       :docx-as-pdf="docxAsPdf || forcePdfFallback"
       :html-as-code="htmlAsCode"
       :show-back="false"
+      :search-open="searchOpen"
+      :search-count="searchStatus.total"
+      :search-index="searchStatus.currentIndex"
       @toggle-excel-pdf="excelAsPdf = !excelAsPdf"
       @toggle-docx-pdf="docxAsPdf = !(docxAsPdf || forcePdfFallback); forcePdfFallback = false"
       @toggle-html-code="htmlAsCode = !htmlAsCode"
+      @toggle-search="searchOpen = !searchOpen"
     />
 
     <main class="flex-1 min-h-0 relative overflow-hidden">
+      <PreviewSearchBar
+        v-if="meta"
+        v-model="searchOptions"
+        :open="searchOpen"
+        :status="searchStatus"
+        @close="searchOpen = false"
+        @next="rendererRef?.searchNext?.()"
+        @prev="rendererRef?.searchPrev?.()"
+        @trigger-ocr="rendererRef?.triggerOcr?.()"
+        @switch-to-pdf="excelAsPdf = true"
+      />
       <div v-if="loading" class="h-full flex items-center justify-center text-sm text-slate-500">
         正在加载预览会话...
       </div>
@@ -103,11 +222,15 @@ watch(effectiveId, loadMeta)
       <Suspense v-else>
         <component
           :is="activeRenderer"
+          ref="rendererRef"
           :meta="meta"
           :single-page="useSinglePageExcelPdf"
           :use-pdf-endpoint="meta.mode === 'office_pdf' || (meta.mode === 'excel' && excelAsPdf) || (meta.mode === 'docx' && (docxAsPdf || forcePdfFallback)) || (meta.mode === 'psd' && forcePdfFallback)"
+          :search-options="searchOptions"
+          :search-active="searchOpen || Boolean(searchOptions.query)"
           @fallback-pdf="forcePdfFallback = true"
           @fallback-code="htmlAsCode = true"
+          @search-status="(st: SearchStatus) => (searchStatus = st)"
         />
         <template #fallback>
           <div class="h-full flex items-center justify-center text-sm text-slate-500">

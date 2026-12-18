@@ -3,6 +3,7 @@ package api
 import (
 	"archive/zip"
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
@@ -11,6 +12,7 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -25,6 +27,7 @@ import (
 	"lite-preview/internal/detector"
 	"lite-preview/internal/gotenberg"
 	"lite-preview/internal/model"
+	"lite-preview/internal/ocr"
 	"lite-preview/internal/service"
 )
 
@@ -483,5 +486,169 @@ func TestOnlinePreviewAllowlistedIP(t *testing.T) {
 	loc := rec.Header().Get("Location")
 	if !strings.HasPrefix(loc, "/lite-preview/view/") {
 		t.Fatalf("expected redirect to /lite-preview/view/..., got %q", loc)
+	}
+
+	// Highlight query params are forwarded on /onlinePreview redirect without changing cache ID
+	recHL := httptest.NewRecorder()
+	router.ServeHTTP(recHL, httptest.NewRequest(http.MethodGet, "/lite-preview/onlinePreview?url="+encodedURL+"&highlight="+url.QueryEscape("合同")+"&caseSensitive=true&wholeWord=true", nil))
+	if recHL.Code != http.StatusFound {
+		t.Fatalf("expected 302 redirect, got %d", recHL.Code)
+	}
+	parsedLoc, err := url.Parse(recHL.Header().Get("Location"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if parsedLoc.Path != loc {
+		t.Fatalf("expected same view path %q regardless of highlight, got %q", loc, parsedLoc.Path)
+	}
+	if parsedLoc.Query().Get("highlight") != "合同" || parsedLoc.Query().Get("caseSensitive") != "true" || parsedLoc.Query().Get("wholeWord") != "true" {
+		t.Fatalf("unexpected highlight query on redirect: %q", parsedLoc.RawQuery)
+	}
+}
+
+type mockOCRRunner struct{}
+
+func (mockOCRRunner) LookPath(file string) (string, error) {
+	return "/usr/bin/" + file, nil
+}
+
+func (mockOCRRunner) Run(_ context.Context, name string, _ ...string) ([]byte, error) {
+	switch name {
+	case "pdfinfo":
+		return []byte("Pages: 2\n"), nil
+	case "pdftoppm":
+		return nil, nil
+	case "tesseract":
+		return []byte("level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theight\tconf\ttext\n" +
+			"1\t1\t0\t0\t0\t0\t0\t0\t1000\t1000\t-1\t\n" +
+			"5\t1\t1\t1\t1\t1\t50\t60\t120\t30\t95\t扫描\n" +
+			"5\t1\t1\t1\t1\t2\t175\t60\t120\t30\t95\t合同\n"), nil
+	default:
+		return nil, nil
+	}
+}
+
+func TestHighlightUploadAndOCRFlow(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	cfg := &config.Config{
+		Port:               "8080",
+		GotenbergURL:       "http://127.0.0.1:3000",
+		GotenbergTimeout:   5 * time.Second,
+		CacheDir:           t.TempDir(),
+		CacheTTL:           time.Hour,
+		CacheMaxSizeMB:     100,
+		MaxUploadSizeMB:    10,
+		ConvertConcurrency: 1,
+		EnableOCR:          true,
+		OCRConcurrency:     1,
+		OCRMaxPages:        10,
+	}
+
+	store, err := cache.NewStore(cfg.CacheDir, cfg.CacheTTL, cfg.CacheMaxBytes())
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc := service.NewPreviewService(
+		cfg,
+		store,
+		detector.New(false),
+		gotenberg.NewClient(cfg.GotenbergURL, cfg.GotenbergTimeout),
+		archive.NewVFS(archive.Limits{MaxEntries: 100, MaxEntryBytes: 1 << 20, MaxTotalBytes: 10 << 20}),
+	)
+	svc.SetOCREngine(ocr.NewEngineWithRunner(true, "chi_sim+eng", 150, mockOCRRunner{}))
+	router := NewRouter(cfg, svc)
+
+	// 1. /api/v1/config reports ocrAvailable: true
+	cfgRec := httptest.NewRecorder()
+	router.ServeHTTP(cfgRec, httptest.NewRequest(http.MethodGet, "/api/v1/config", nil))
+	var pubCfg model.PublicConfig
+	_ = json.Unmarshal(cfgRec.Body.Bytes(), &pubCfg)
+	if !pubCfg.OCRAvailable {
+		t.Fatalf("expected ocrAvailable=true in public config")
+	}
+
+	// 2. Upload PDF with highlight after file part
+	pdfPayload := []byte("%PDF-1.4\n1 0 obj\n<<>>\nendobj\ntrailer\n<<>>\n%%EOF\n")
+	var body bytes.Buffer
+	mw := multipart.NewWriter(&body)
+	part, _ := mw.CreateFormFile("file", "scan.pdf")
+	_, _ = part.Write(pdfPayload)
+	_ = mw.WriteField("highlight", "扫描合同")
+	_ = mw.WriteField("matchDiacritics", "true")
+	_ = mw.Close()
+
+	upReq := httptest.NewRequest(http.MethodPost, "/api/v1/upload", &body)
+	upReq.Header.Set("Content-Type", mw.FormDataContentType())
+	upRec := httptest.NewRecorder()
+	router.ServeHTTP(upRec, upReq)
+	if upRec.Code != http.StatusOK {
+		t.Fatalf("upload failed: %d %s", upRec.Code, upRec.Body.String())
+	}
+	var upResp model.UploadResponse
+	_ = json.Unmarshal(upRec.Body.Bytes(), &upResp)
+	if upResp.Highlight != "扫描合同" {
+		t.Fatalf("expected Highlight='扫描合同', got %q", upResp.Highlight)
+	}
+	u, _ := url.Parse(upResp.PreviewURL)
+	if u.Query().Get("highlight") != "扫描合同" || u.Query().Get("matchDiacritics") != "true" {
+		t.Fatalf("unexpected previewUrl query: %q", upResp.PreviewURL)
+	}
+
+	// 3. /upload/check preserves highlight query in previewUrl
+	sum := sha256.Sum256(pdfPayload)
+	chkBody, _ := json.Marshal(model.UploadCheckRequest{
+		SHA256:   hex.EncodeToString(sum[:]),
+		Size:     int64(len(pdfPayload)),
+		Filename: "scan.pdf",
+		HighlightOptions: model.HighlightOptions{
+			Highlight: "关键词",
+		},
+	})
+	chkReq := httptest.NewRequest(http.MethodPost, "/api/v1/upload/check", bytes.NewReader(chkBody))
+	chkReq.Header.Set("Content-Type", "application/json")
+	chkRec := httptest.NewRecorder()
+	router.ServeHTTP(chkRec, chkReq)
+	var chkResp model.UploadCheckResponse
+	_ = json.Unmarshal(chkRec.Body.Bytes(), &chkResp)
+	if !chkResp.Hit || chkResp.File == nil || !strings.Contains(chkResp.File.PreviewURL, "highlight=") {
+		t.Fatalf("expected upload check previewUrl with highlight, got %+v", chkResp)
+	}
+
+	// 4. Trigger async OCR and poll until done
+	startRec := httptest.NewRecorder()
+	router.ServeHTTP(startRec, httptest.NewRequest(http.MethodPost, "/api/v1/file/"+upResp.ID+"/ocr", nil))
+	if startRec.Code != http.StatusAccepted && startRec.Code != http.StatusOK {
+		t.Fatalf("expected 202/200 starting OCR, got %d %s", startRec.Code, startRec.Body.String())
+	}
+
+	var status model.OCRJobStatus
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		getRec := httptest.NewRecorder()
+		router.ServeHTTP(getRec, httptest.NewRequest(http.MethodGet, "/api/v1/file/"+upResp.ID+"/ocr", nil))
+		if getRec.Code != http.StatusOK {
+			t.Fatalf("unexpected get OCR status: %d", getRec.Code)
+		}
+		_ = json.Unmarshal(getRec.Body.Bytes(), &status)
+		if status.Status == "done" {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if status.Status != "done" || status.CompletedPages != 2 || len(status.Pages) != 2 {
+		t.Fatalf("expected done OCR with 2 pages, got %+v", status)
+	}
+	if status.Pages[0].Text != "扫描合同" {
+		t.Fatalf("expected CJK joined text '扫描合同', got %q", status.Pages[0].Text)
+	}
+
+	// sincePage=1 returns only page 2
+	incRec := httptest.NewRecorder()
+	router.ServeHTTP(incRec, httptest.NewRequest(http.MethodGet, "/api/v1/file/"+upResp.ID+"/ocr?sincePage=1", nil))
+	var incStatus model.OCRJobStatus
+	_ = json.Unmarshal(incRec.Body.Bytes(), &incStatus)
+	if len(incStatus.Pages) != 1 || incStatus.Pages[0].PageNum != 2 {
+		t.Fatalf("expected only page 2 with sincePage=1, got %+v", incStatus.Pages)
 	}
 }

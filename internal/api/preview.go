@@ -109,6 +109,48 @@ func (h *Handler) handleServePDF(c *gin.Context) {
 	http.ServeContent(c.Writer, c.Request, pdfName, info.ModTime(), f)
 }
 
+// handleGetOCR serves GET /api/v1/file/:id/ocr to inspect OCR progress and incremental pages.
+func (h *Handler) handleGetOCR(c *gin.Context) {
+	id := c.Param("id")
+	sincePage, _ := strconv.Atoi(c.Query("sincePage"))
+	if sincePage < 0 {
+		sincePage = 0
+	}
+
+	status, err := h.svc.GetOCRStatus(id, sincePage)
+	if err != nil {
+		mapOCRError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, status)
+}
+
+// handleStartOCR serves POST /api/v1/file/:id/ocr to start or reuse an async OCR job.
+func (h *Handler) handleStartOCR(c *gin.Context) {
+	id := c.Param("id")
+	status, err := h.svc.StartOCR(id)
+	if err != nil {
+		mapOCRError(c, err)
+		return
+	}
+	code := http.StatusAccepted
+	if status.Status == "done" || status.Status == "unavailable" {
+		code = http.StatusOK
+	}
+	c.JSON(code, status)
+}
+
+func mapOCRError(c *gin.Context, err error) {
+	switch {
+	case errors.Is(err, cache.ErrNotFound):
+		c.JSON(http.StatusNotFound, gin.H{"error": "file not found or expired"})
+	case errors.Is(err, service.ErrOCRNotPDF):
+		c.JSON(http.StatusBadRequest, gin.H{"error": "OCR is only supported for PDF files"})
+	default:
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to process OCR request"})
+	}
+}
+
 func mapConvertError(c *gin.Context, err error) {
 	switch {
 	case errors.Is(err, cache.ErrNotFound):

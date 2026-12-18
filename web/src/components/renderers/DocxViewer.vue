@@ -13,6 +13,8 @@ import {
   ChevronRight,
 } from 'lucide-vue-next'
 import { getRawFileUrl, type FileMeta } from '@/api/client'
+import { useDomSearch } from '@/composables/useDomSearch'
+import type { SearchOptions, SearchStatus } from '@/types/search'
 
 interface DocxHeadingItem {
   id: string
@@ -31,10 +33,13 @@ interface DocxPageItem {
 
 const props = defineProps<{
   meta: FileMeta
+  searchOptions?: SearchOptions
+  searchActive?: boolean
 }>()
 
 const emit = defineEmits<{
   (e: 'fallback-pdf'): void
+  (e: 'search-status', status: SearchStatus): void
 }>()
 
 const loading = ref(true)
@@ -61,6 +66,19 @@ let isProgrammaticScroll = false
 let programmaticTimer: number | null = null
 let createdBlobUrls: string[] = []
 
+const contentReady = computed(() => !loading.value && !errorMsg.value)
+const { runSearch, clearSearch, searchNext, searchPrev } = useDomSearch({
+  containerRef: contentHostRef,
+  scrollHostRef: viewerRef,
+  ready: contentReady,
+  getSearchOptions: () => props.searchOptions,
+  emitStatus: (st) => emit('search-status', st),
+})
+
+defineExpose({
+  searchNext,
+  searchPrev,
+})
 const totalPages = computed(() => pages.value.length)
 const hasHeadings = computed(() => headings.value.length > 0)
 
@@ -327,6 +345,7 @@ function resetScale() {
 }
 
 async function loadDocx() {
+  clearSearch()
   const gen = ++loadGeneration
   loading.value = true
   loadingHint.value = '正在下载文档...'
@@ -367,6 +386,8 @@ async function loadDocx() {
     collectBlobUrls(contentHostRef.value)
     extractOutlineAndPages(wordDoc, contentHostRef.value)
     loading.value = false
+    await nextTick()
+    runSearch(true)
   } catch (err: any) {
     if (gen !== loadGeneration || err?.message === 'aborted') return
     console.warn('Native DOCX rendering failed, falling back to PDF:', err)
