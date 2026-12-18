@@ -69,8 +69,15 @@ func NewPreviewService(
 		detector:   det,
 		gotenberg:  got,
 		archiveVFS: vfs,
-		safeHTTP:   security.NewSafeHTTPClient(cfg.GotenbergTimeout, cfg.URLAllowHosts),
+		safeHTTP:   security.NewSafeHTTPClientWithPolicy(cfg.GotenbergTimeout, urlPolicyFromConfig(cfg)),
 		convertSem: make(chan struct{}, conc),
+	}
+}
+
+func urlPolicyFromConfig(cfg *config.Config) security.URLPolicy {
+	return security.URLPolicy{
+		AllowHosts:   cfg.URLAllowHosts,
+		AllowPrivate: cfg.URLAllowPrivate,
 	}
 }
 
@@ -154,7 +161,7 @@ func (s *PreviewService) IngestURL(ctx context.Context, rawURL, watermark string
 	if !s.cfg.EnableURLFetch {
 		return nil, ErrURLFetchDisabled
 	}
-	u, err := security.ValidateURL(rawURL, s.cfg.URLAllowHosts)
+	u, err := security.ValidateURLWithPolicy(rawURL, urlPolicyFromConfig(s.cfg))
 	if err != nil {
 		return nil, err
 	}

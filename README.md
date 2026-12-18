@@ -46,7 +46,7 @@ make build
 ## REST API 概览
 
 - `POST /api/v1/upload`：流式上传文件（`multipart/form-data`，字段 `file`、可选 `watermark`）。
-- `GET /onlinePreview?url=<base64_or_url>`：兼容 kkFileView 的远程 URL 预览入口（需 `ENABLE_URL_FETCH=true` 并建议配置 `URL_ALLOW_HOSTS`）。
+- `GET /onlinePreview?url=<base64_or_url>`：兼容 kkFileView 的远程 URL 预览入口（需 `ENABLE_URL_FETCH=true`；建议配置 `URL_ALLOW_HOSTS` 域名/IP/CIDR 白名单，内网目标可显式加入白名单或开启 `URL_ALLOW_PRIVATE=true`）。
 - `GET /api/v1/preview/:id/meta`：获取预览元数据。
 - `GET /api/v1/file/:id/raw`：原文件流（完整支持 HTTP `Range`）。
 - `GET /api/v1/file/:id/pdf`：Office/Visio/PSD 转换 PDF 流（支持 `singlePage=true`、`password`、`watermark` 及 HTTP `Range`）。

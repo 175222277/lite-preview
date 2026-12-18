@@ -22,6 +22,79 @@ var (
 
 var cgnatPrefix = netip.MustParsePrefix("100.64.0.0/10")
 
+// URLPolicy configures SSRF validation and allowlist matching for remote URL fetching.
+type URLPolicy struct {
+	AllowHosts   []string
+	AllowPrivate bool
+}
+
+func normalizeAddr(addr netip.Addr) netip.Addr {
+	return addr.Unmap().WithZone("")
+}
+
+func parseAddrString(s string) (netip.Addr, bool) {
+	trimmed := strings.Trim(strings.TrimSpace(s), "[]")
+	addr, err := netip.ParseAddr(trimmed)
+	if err != nil || !addr.IsValid() {
+		return netip.Addr{}, false
+	}
+	return normalizeAddr(addr), true
+}
+
+func ipMatchesAllowHosts(addr netip.Addr, allowHosts []string) bool {
+	addr = normalizeAddr(addr)
+	if !addr.IsValid() {
+		return false
+	}
+	for _, pattern := range allowHosts {
+		p := strings.ToLower(strings.TrimSpace(pattern))
+		if p == "" || p == "*" || strings.HasPrefix(p, "*.") {
+			continue
+		}
+		if strings.Contains(p, "/") {
+			if prefix, err := netip.ParsePrefix(p); err == nil && prefix.Contains(addr) {
+				return true
+			}
+			continue
+		}
+		if allowedIP, ok := parseAddrString(p); ok && allowedIP == addr {
+			return true
+		}
+	}
+	return false
+}
+
+func isAlwaysBlockedAddr(addr netip.Addr) bool {
+	return !addr.IsValid() ||
+		addr.IsLoopback() ||
+		addr.IsLinkLocalUnicast() ||
+		addr.IsLinkLocalMulticast() ||
+		addr.IsMulticast() ||
+		addr.IsUnspecified() ||
+		addr.IsInterfaceLocalMulticast()
+}
+
+func isPrivateAddr(addr netip.Addr) bool {
+	return addr.IsPrivate() || (addr.Is4() && cgnatPrefix.Contains(addr))
+}
+
+func isBlockedAddr(addr netip.Addr, policy URLPolicy) bool {
+	addr = normalizeAddr(addr)
+	if !addr.IsValid() {
+		return true
+	}
+	if ipMatchesAllowHosts(addr, policy.AllowHosts) {
+		return false
+	}
+	if isAlwaysBlockedAddr(addr) {
+		return true
+	}
+	if !policy.AllowPrivate && isPrivateAddr(addr) {
+		return true
+	}
+	return false
+}
+
 // IsBlockedIP returns true if the IP is loopback, private, link-local,
 // cloud-metadata, unspecified, multicast, or CGNAT.
 func IsBlockedIP(ip net.IP) bool {
@@ -32,28 +105,13 @@ func IsBlockedIP(ip net.IP) bool {
 	if !ok {
 		return true
 	}
-	addr = addr.Unmap()
-	if !addr.IsValid() {
-		return true
-	}
-	if addr.IsLoopback() ||
-		addr.IsPrivate() ||
-		addr.IsLinkLocalUnicast() ||
-		addr.IsLinkLocalMulticast() ||
-		addr.IsMulticast() ||
-		addr.IsUnspecified() ||
-		addr.IsInterfaceLocalMulticast() {
-		return true
-	}
-	if addr.Is4() && cgnatPrefix.Contains(addr) {
-		return true
-	}
-	return false
+	return isBlockedAddr(addr, URLPolicy{})
 }
 
 // HostAllowed checks whether hostname matches at least one entry in allowHosts.
 // When allowHosts is empty, any public hostname is allowed (IP checks still apply).
-// Entries starting with "*." match subdomains (e.g. "*.example.com").
+// Entries starting with "*." match subdomains (e.g. "*.example.com"), and IP/CIDR
+// entries match literal IP hosts.
 func HostAllowed(hostname string, allowHosts []string) bool {
 	if len(allowHosts) == 0 {
 		return true
@@ -61,6 +119,9 @@ func HostAllowed(hostname string, allowHosts []string) bool {
 	host := strings.ToLower(strings.TrimSpace(hostname))
 	if host == "" {
 		return false
+	}
+	if addr, ok := parseAddrString(host); ok && ipMatchesAllowHosts(addr, allowHosts) {
+		return true
 	}
 	for _, pattern := range allowHosts {
 		p := strings.ToLower(strings.TrimSpace(pattern))
@@ -86,6 +147,11 @@ func HostAllowed(hostname string, allowHosts []string) bool {
 
 // ValidateURL parses and validates the scheme, host, and allowlist.
 func ValidateURL(rawURL string, allowHosts []string) (*url.URL, error) {
+	return ValidateURLWithPolicy(rawURL, URLPolicy{AllowHosts: allowHosts})
+}
+
+// ValidateURLWithPolicy parses and validates the scheme, host, and SSRF policy.
+func ValidateURLWithPolicy(rawURL string, policy URLPolicy) (*url.URL, error) {
 	u, err := url.Parse(strings.TrimSpace(rawURL))
 	if err != nil || u == nil {
 		return nil, ErrInvalidURL
@@ -98,10 +164,10 @@ func ValidateURL(rawURL string, allowHosts []string) (*url.URL, error) {
 	if hostname == "" {
 		return nil, fmt.Errorf("%w: empty hostname", ErrInvalidURL)
 	}
-	if ip := net.ParseIP(hostname); ip != nil && IsBlockedIP(ip) {
+	if addr, ok := parseAddrString(hostname); ok && isBlockedAddr(addr, policy) {
 		return nil, ErrBlockedIP
 	}
-	if !HostAllowed(hostname, allowHosts) {
+	if !HostAllowed(hostname, policy.AllowHosts) {
 		return nil, ErrBlockedHost
 	}
 	return u, nil
@@ -110,6 +176,11 @@ func ValidateURL(rawURL string, allowHosts []string) (*url.URL, error) {
 // NewSafeHTTPClient builds an HTTP client hardened against SSRF and DNS rebinding.
 // It inspects the resolved IP inside net.Dialer.Control right before connect().
 func NewSafeHTTPClient(timeout time.Duration, allowHosts []string) *http.Client {
+	return NewSafeHTTPClientWithPolicy(timeout, URLPolicy{AllowHosts: allowHosts})
+}
+
+// NewSafeHTTPClientWithPolicy builds an SSRF-hardened HTTP client enforcing policy.
+func NewSafeHTTPClientWithPolicy(timeout time.Duration, policy URLPolicy) *http.Client {
 	dialer := &net.Dialer{
 		Timeout:   10 * time.Second,
 		KeepAlive: 30 * time.Second,
@@ -118,8 +189,8 @@ func NewSafeHTTPClient(timeout time.Duration, allowHosts []string) *http.Client 
 			if err != nil {
 				return fmt.Errorf("%w: %v", ErrBlockedIP, err)
 			}
-			ip := net.ParseIP(host)
-			if ip == nil || IsBlockedIP(ip) {
+			addr, ok := parseAddrString(host)
+			if !ok || isBlockedAddr(addr, policy) {
 				return fmt.Errorf("%w: %s", ErrBlockedIP, host)
 			}
 			return nil
@@ -143,7 +214,7 @@ func NewSafeHTTPClient(timeout time.Duration, allowHosts []string) *http.Client 
 			if len(via) >= 3 {
 				return ErrTooManyHops
 			}
-			if _, err := ValidateURL(req.URL.String(), allowHosts); err != nil {
+			if _, err := ValidateURLWithPolicy(req.URL.String(), policy); err != nil {
 				return err
 			}
 			return nil

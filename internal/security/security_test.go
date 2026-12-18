@@ -1,10 +1,12 @@
 package security
 
 import (
+	"errors"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -63,6 +65,83 @@ func TestValidateURL(t *testing.T) {
 	}
 	if _, err := ValidateURL("https://evil.com/a.pdf", []string{"*.example.com"}); err == nil {
 		t.Fatal("expected non-whitelisted host to be rejected")
+	}
+}
+
+func TestValidateURLWithPolicyAndSafeClient(t *testing.T) {
+	// 1. Default policy blocks RFC1918 private IPs even with wildcard "*"
+	if _, err := ValidateURLWithPolicy("http://10.1.100.98/filebox/files/914831.pdf", URLPolicy{}); !errors.Is(err, ErrBlockedIP) {
+		t.Fatalf("expected ErrBlockedIP for private IP with empty policy, got %v", err)
+	}
+	if _, err := ValidateURLWithPolicy("http://10.1.100.98/filebox/files/914831.pdf", URLPolicy{AllowHosts: []string{"*"}}); !errors.Is(err, ErrBlockedIP) {
+		t.Fatalf("expected ErrBlockedIP for private IP with wildcard allowHosts, got %v", err)
+	}
+
+	// 2. Explicit IP or CIDR in AllowHosts allows matching private IPs while still blocking others
+	exactPolicy := URLPolicy{AllowHosts: []string{"10.1.100.98"}}
+	if _, err := ValidateURLWithPolicy("http://10.1.100.98/filebox/files/914831.pdf", exactPolicy); err != nil {
+		t.Fatalf("expected explicit IP allowlist to allow 10.1.100.98, got %v", err)
+	}
+	if _, err := ValidateURLWithPolicy("http://10.1.100.99/filebox/files/914831.pdf", exactPolicy); !errors.Is(err, ErrBlockedIP) {
+		t.Fatalf("expected non-allowlisted private IP 10.1.100.99 to be blocked, got %v", err)
+	}
+
+	cidrPolicy := URLPolicy{AllowHosts: []string{"10.1.0.0/16"}}
+	if _, err := ValidateURLWithPolicy("http://10.1.100.98/filebox/files/914831.pdf", cidrPolicy); err != nil {
+		t.Fatalf("expected CIDR allowlist to allow 10.1.100.98, got %v", err)
+	}
+	if _, err := ValidateURLWithPolicy("http://10.2.0.1/a.pdf", cidrPolicy); !errors.Is(err, ErrBlockedIP) {
+		t.Fatalf("expected 10.2.0.1 outside CIDR to be blocked, got %v", err)
+	}
+
+	// 3. AllowPrivate allows RFC1918 and CGNAT while still blocking loopback and cloud metadata
+	privatePolicy := URLPolicy{AllowPrivate: true}
+	for _, u := range []string{
+		"http://10.1.100.98/filebox/files/914831.pdf",
+		"http://172.16.0.5/a.pdf",
+		"http://192.168.1.10/a.pdf",
+		"http://100.64.0.1/a.pdf",
+		"http://[fc00::1]/a.pdf",
+	} {
+		if _, err := ValidateURLWithPolicy(u, privatePolicy); err != nil {
+			t.Fatalf("expected AllowPrivate to allow %s, got %v", u, err)
+		}
+	}
+	for _, u := range []string{
+		"http://127.0.0.1:8080/a.pdf",
+		"http://[::1]:8080/a.pdf",
+		"http://169.254.169.254/latest/meta-data/",
+		"http://0.0.0.0/a.pdf",
+	} {
+		if _, err := ValidateURLWithPolicy(u, privatePolicy); !errors.Is(err, ErrBlockedIP) {
+			t.Fatalf("expected AllowPrivate to still block %s, got %v", u, err)
+		}
+	}
+
+	// 4. Dialer.Control enforces URLPolicy on real HTTP connections & redirects
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/redirect-meta" {
+			http.Redirect(w, r, "http://169.254.169.254/latest/meta-data/", http.StatusFound)
+			return
+		}
+		_, _ = w.Write([]byte("ok"))
+	}))
+	defer srv.Close()
+
+	blockedClient := NewSafeHTTPClientWithPolicy(3*time.Second, URLPolicy{AllowPrivate: true})
+	if _, err := blockedClient.Get(srv.URL + "/ok"); err == nil || !strings.Contains(err.Error(), ErrBlockedIP.Error()) {
+		t.Fatalf("expected loopback dial to be blocked even with AllowPrivate, got %v", err)
+	}
+
+	allowedClient := NewSafeHTTPClientWithPolicy(3*time.Second, URLPolicy{AllowHosts: []string{"127.0.0.1"}})
+	resp, err := allowedClient.Get(srv.URL + "/ok")
+	if err != nil {
+		t.Fatalf("expected explicit 127.0.0.1 allowlist to succeed, got %v", err)
+	}
+	resp.Body.Close()
+
+	if _, err := allowedClient.Get(srv.URL + "/redirect-meta"); err == nil || !strings.Contains(err.Error(), ErrBlockedIP.Error()) {
+		t.Fatalf("expected redirect to cloud metadata to be blocked, got %v", err)
 	}
 }
 

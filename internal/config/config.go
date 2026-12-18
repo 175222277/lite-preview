@@ -24,6 +24,7 @@ type Config struct {
 	MaxArchiveTotalMB    int64
 	EnableURLFetch       bool
 	URLAllowHosts        []string
+	URLAllowPrivate      bool
 	APISecret            string
 	EnableUploadUI       bool
 	DefaultWatermark     string
@@ -50,6 +51,7 @@ func Load() *Config {
 		MaxArchiveTotalMB:    getEnvInt64("MAX_ARCHIVE_TOTAL_SIZE_MB", 1024),
 		EnableURLFetch:       getEnvBool("ENABLE_URL_FETCH", false),
 		URLAllowHosts:        parseCSV(getEnv("URL_ALLOW_HOSTS", "")),
+		URLAllowPrivate:      getEnvBool("URL_ALLOW_PRIVATE", false),
 		APISecret:            strings.TrimSpace(os.Getenv("API_SECRET")),
 		EnableUploadUI:       getEnvBool("ENABLE_UPLOAD_UI", true),
 		DefaultWatermark:     strings.TrimSpace(os.Getenv("DEFAULT_WATERMARK")),

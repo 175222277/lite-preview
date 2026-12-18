@@ -80,7 +80,7 @@ const primaryMethods = computed<PrimaryMethodDoc[]>(() => {
       summary:
         '兼容 kkFileView 协议的免对接直连入口：直接在浏览器打开或嵌入 iframe，服务端拉取远程文件并落盘去重后，自动 302 重定向到前端预览页 /view/:id。',
       notes: [
-        '前置配置：服务端需设置 ENABLE_URL_FETCH=true；生产环境建议配置 URL_ALLOW_HOSTS 限制可拉取的域名（内置 SSRF 防护默认拦截内网/回环 IP）。',
+        '前置配置：服务端需设置 ENABLE_URL_FETCH=true；生产环境建议配置 URL_ALLOW_HOSTS 限制可拉取的域名/IP/CIDR（内置 SSRF 防护默认拦截内网/回环 IP；内网拉取可将目标 IP/CIDR 加入 URL_ALLOW_HOSTS 或设置 URL_ALLOW_PRIVATE=true）。',
         '缓存机制：文件落盘后与上传接口共享 SHA-256 去重、转换 PDF 缓存及浏览器 HTTP 强缓存；但每次访问 /onlinePreview 仍会回源拉取最新内容。',
       ],
       inputs: [

@@ -4,12 +4,14 @@ import (
 	"archive/zip"
 	"bytes"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"io"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -417,5 +419,57 @@ func TestDeterministicUploadIDAndUploadCheck(t *testing.T) {
 	_ = json.Unmarshal(wmMetaRec.Body.Bytes(), &persistedMeta)
 	if persistedMeta.Watermark != "INTERNAL" {
 		t.Fatalf("expected persisted watermark INTERNAL, got %q", persistedMeta.Watermark)
+	}
+}
+
+func TestOnlinePreviewAllowlistedIP(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	fileServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/pdf")
+		_, _ = w.Write([]byte("%PDF-1.7 test filebox"))
+	}))
+	defer fileServer.Close()
+
+	cfg := &config.Config{
+		Port:               "8080",
+		CtxPath:            "/lite-preview",
+		GotenbergURL:       "http://127.0.0.1:3000",
+		GotenbergTimeout:   5 * time.Second,
+		CacheDir:           t.TempDir(),
+		CacheTTL:           time.Hour,
+		CacheMaxSizeMB:     100,
+		MaxUploadSizeMB:    10,
+		ConvertConcurrency: 2,
+		MaxArchiveEntries:  100,
+		MaxArchiveEntryMB:  10,
+		MaxArchiveTotalMB:  50,
+		EnableURLFetch:     true,
+		URLAllowHosts:      []string{"127.0.0.1"},
+		EnableUploadUI:     true,
+	}
+
+	store, err := cache.NewStore(cfg.CacheDir, cfg.CacheTTL, cfg.CacheMaxBytes())
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc := service.NewPreviewService(
+		cfg,
+		store,
+		detector.New(false),
+		gotenberg.NewClient(cfg.GotenbergURL, cfg.GotenbergTimeout),
+		archive.NewVFS(archive.Limits{MaxEntries: 100, MaxEntryBytes: 10 << 20, MaxTotalBytes: 50 << 20}),
+	)
+	router := NewRouter(cfg, svc)
+
+	encodedURL := base64.StdEncoding.EncodeToString([]byte(fileServer.URL + "/filebox/files/914831.pdf"))
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/lite-preview/onlinePreview?url="+encodedURL, nil))
+	if rec.Code != http.StatusFound {
+		t.Fatalf("expected 302 redirect for allowlisted IP, got %d: %s", rec.Code, rec.Body.String())
+	}
+	loc := rec.Header().Get("Location")
+	if !strings.HasPrefix(loc, "/lite-preview/view/") {
+		t.Fatalf("expected redirect to /lite-preview/view/..., got %q", loc)
 	}
 }

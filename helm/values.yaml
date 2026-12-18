@@ -90,9 +90,12 @@ environment:
   # 是否允许通过 /onlinePreview 拉取远程 URL
   - name: ENABLE_URL_FETCH
     value: "true"
-  # 允许拉取的远程域名白名单（逗号分隔）
+  # 允许拉取的远程域名 / IP / CIDR 白名单（逗号分隔；显式填写的 IP 或 CIDR 可放行对应内网目标）
   - name: URL_ALLOW_HOSTS
     value: ""
+  # 是否允许拉取私网/内网 IP（RFC1918/CGNAT，仍默认拦截回环与云元数据地址；若仅需放行特定内网地址，推荐优先在 URL_ALLOW_HOSTS 中配置 IP/CIDR）
+  - name: URL_ALLOW_PRIVATE
+    value: "true"
   # 是否开启前端上传页面
   - name: ENABLE_UPLOAD_UI
     value: "true"

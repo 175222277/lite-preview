@@ -65,6 +65,7 @@ func main() {
 			"cacheDir", cfg.CacheDir,
 			"gotenberg", cfg.GotenbergURL,
 			"urlFetch", cfg.EnableURLFetch,
+			"urlAllowPrivate", cfg.URLAllowPrivate,
 		)
 		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			slog.Error("server listen error", "err", err)
