@@ -31,4 +31,4 @@ docker-run:
 		$(IMAGE_NAME)
 
 clean:
-	rm -rf bin internal/api/dist/assets internal/api/dist/index.html
+	rm -rf bin internal/api/dist/assets internal/api/dist/pdfjs internal/api/dist/index.html

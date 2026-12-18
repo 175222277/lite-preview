@@ -1,11 +1,65 @@
-import { defineConfig } from 'vite'
+import { defineConfig, type Plugin } from 'vite'
 import vue from '@vitejs/plugin-vue'
 import tailwindcss from '@tailwindcss/vite'
+import fs from 'node:fs'
+import path from 'node:path'
 import { fileURLToPath, URL } from 'node:url'
+
+const PDFJS_ASSET_DIRS = ['cmaps', 'standard_fonts', 'wasm', 'iccs'] as const
+
+const PDFJS_MIME_TYPES: Record<string, string> = {
+  '.wasm': 'application/wasm',
+  '.js': 'application/javascript; charset=utf-8',
+  '.mjs': 'application/javascript; charset=utf-8',
+  '.bcmap': 'application/octet-stream',
+  '.pfb': 'application/octet-stream',
+  '.ttf': 'font/ttf',
+  '.icc': 'application/vnd.iccprofile',
+}
+
+function pdfjsAssetsPlugin(): Plugin {
+  const pkgRoot = fileURLToPath(new URL('./node_modules/pdfjs-dist', import.meta.url))
+
+  return {
+    name: 'pdfjs-assets',
+    configureServer(server) {
+      server.middlewares.use((req, res, next) => {
+        const reqPath = (req.url || '').split('?')[0]
+        const match = reqPath.match(/^\/pdfjs\/(cmaps|standard_fonts|wasm|iccs)\/([^/]+)$/)
+        if (!match) return next()
+
+        const [, dir, file] = match
+        const dirRoot = path.resolve(pkgRoot, dir)
+        const target = path.resolve(dirRoot, decodeURIComponent(file))
+        if (!target.startsWith(dirRoot + path.sep) || !fs.existsSync(target)) {
+          return next()
+        }
+
+        const ext = path.extname(target).toLowerCase()
+        res.setHeader('Content-Type', PDFJS_MIME_TYPES[ext] || 'application/octet-stream')
+        fs.createReadStream(target).pipe(res)
+      })
+    },
+    generateBundle() {
+      for (const dir of PDFJS_ASSET_DIRS) {
+        const dirPath = path.join(pkgRoot, dir)
+        if (!fs.existsSync(dirPath)) continue
+        for (const entry of fs.readdirSync(dirPath, { withFileTypes: true })) {
+          if (!entry.isFile()) continue
+          this.emitFile({
+            type: 'asset',
+            fileName: `pdfjs/${dir}/${entry.name}`,
+            source: fs.readFileSync(path.join(dirPath, entry.name)),
+          })
+        }
+      }
+    },
+  }
+}
 
 export default defineConfig({
   base: './',
-  plugins: [vue(), tailwindcss()],
+  plugins: [vue(), tailwindcss(), pdfjsAssetsPlugin()],
   resolve: {
     alias: {
       '@': fileURLToPath(new URL('./src', import.meta.url)),

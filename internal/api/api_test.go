@@ -249,6 +249,18 @@ func TestCtxPathRouting(t *testing.T) {
 	if len(resp.PreviewURL) <= len(expectedPrefix) || resp.PreviewURL[:len(expectedPrefix)] != expectedPrefix {
 		t.Fatalf("expected previewUrl starting with %q, got %q", expectedPrefix, resp.PreviewURL)
 	}
+
+	// Embedded PDF.js CMap assets must resolve under CtxPath when web bundle is built
+	if sub, subErr := distFS(); subErr == nil {
+		if f, openErr := sub.Open("pdfjs/cmaps/GBK-EUC-H.bcmap"); openErr == nil {
+			_ = f.Close()
+			w = httptest.NewRecorder()
+			router.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/lite-preview/pdfjs/cmaps/GBK-EUC-H.bcmap", nil))
+			if w.Code != http.StatusOK || w.Body.Len() == 0 {
+				t.Fatalf("expected /lite-preview/pdfjs/cmaps/GBK-EUC-H.bcmap 200 non-empty, got %d (len=%d)", w.Code, w.Body.Len())
+			}
+		}
+	}
 }
 
 func TestDeterministicUploadIDAndUploadCheck(t *testing.T) {

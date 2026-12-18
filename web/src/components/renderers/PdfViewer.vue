@@ -17,8 +17,11 @@ import {
 import { getPdfFileUrl, getRawFileUrl, type FileMeta } from '@/api/client'
 import PdfOutlineNode, { type PdfOutlineEntry } from './PdfOutlineNode.vue'
 
-pdfjsLib.GlobalWorkerOptions.workerSrc =
-  typeof document !== 'undefined' ? new URL(pdfWorkerUrl, document.baseURI).href : pdfWorkerUrl
+function resolvePdfAssetUrl(relativePath: string): string {
+  return typeof document !== 'undefined' ? new URL(relativePath, document.baseURI).href : relativePath
+}
+
+pdfjsLib.GlobalWorkerOptions.workerSrc = resolvePdfAssetUrl(pdfWorkerUrl)
 
 const props = defineProps<{
   meta: FileMeta
@@ -687,6 +690,11 @@ async function loadPdf() {
       disableRange: false,
       disableStream: true,
       disableAutoFetch: true,
+      cMapUrl: resolvePdfAssetUrl('pdfjs/cmaps/'),
+      cMapPacked: true,
+      standardFontDataUrl: resolvePdfAssetUrl('pdfjs/standard_fonts/'),
+      wasmUrl: resolvePdfAssetUrl('pdfjs/wasm/'),
+      iccUrl: resolvePdfAssetUrl('pdfjs/iccs/'),
       password: passwordInput.value || undefined,
     })
 
