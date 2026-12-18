@@ -163,18 +163,47 @@ watch(
   }
 )
 
+let prevHtmlOverflow = ''
+let prevBodyOverflow = ''
+let lockedViewportScroll = false
+
+function syncViewportScrollLock() {
+  if (typeof document === 'undefined') return
+  if (!props.embedded && !lockedViewportScroll) {
+    prevHtmlOverflow = document.documentElement.style.overflow
+    prevBodyOverflow = document.body.style.overflow
+    document.documentElement.style.overflow = 'hidden'
+    document.body.style.overflow = 'hidden'
+    lockedViewportScroll = true
+  } else if (props.embedded && lockedViewportScroll) {
+    document.documentElement.style.overflow = prevHtmlOverflow
+    document.body.style.overflow = prevBodyOverflow
+    lockedViewportScroll = false
+  }
+}
+
 onMounted(() => {
+  syncViewportScrollLock()
   void loadMeta()
   window.addEventListener('keydown', handleGlobalKeydown)
 })
+watch(() => props.embedded, syncViewportScrollLock)
 watch(effectiveId, loadMeta)
 onBeforeUnmount(() => {
   window.removeEventListener('keydown', handleGlobalKeydown)
+  if (lockedViewportScroll && typeof document !== 'undefined') {
+    document.documentElement.style.overflow = prevHtmlOverflow
+    document.body.style.overflow = prevBodyOverflow
+    lockedViewportScroll = false
+  }
 })
 </script>
 
 <template>
-  <div class="h-full min-h-0 flex flex-col bg-slate-100 relative overflow-hidden">
+  <div
+    class="min-h-0 flex flex-col bg-slate-100 relative overflow-clip"
+    :class="embedded ? 'h-full' : 'h-dvh'"
+  >
     <TopToolbar
       v-if="meta && !embedded"
       :meta="meta"
@@ -191,7 +220,7 @@ onBeforeUnmount(() => {
       @toggle-search="searchOpen = !searchOpen"
     />
 
-    <main class="flex-1 min-h-0 relative overflow-hidden">
+    <main class="flex-1 min-h-0 relative overflow-clip">
       <PreviewSearchBar
         v-if="meta"
         v-model="searchOptions"
@@ -203,41 +232,44 @@ onBeforeUnmount(() => {
         @trigger-ocr="rendererRef?.triggerOcr?.()"
         @switch-to-pdf="excelAsPdf = true"
       />
-      <div v-if="loading" class="h-full flex items-center justify-center text-sm text-slate-500">
-        正在加载预览会话...
-      </div>
+      <div class="absolute inset-0 flex flex-col min-h-0">
+        <div v-if="loading" class="h-full flex items-center justify-center text-sm text-slate-500">
+          正在加载预览会话...
+        </div>
 
-      <div v-else-if="errorMsg || !meta" class="h-full flex flex-col items-center justify-center p-6 text-center">
-        <p class="text-sm font-medium text-red-600">{{ errorMsg || '文件不存在或已过期' }}</p>
-        <button
-          v-if="!embedded"
-          type="button"
-          class="mt-4 rounded-lg bg-slate-900 px-4 py-2 text-xs font-medium text-white cursor-pointer"
-          @click="router.push('/')"
-        >
-          返回上传页
-        </button>
-      </div>
+        <div v-else-if="errorMsg || !meta" class="h-full flex flex-col items-center justify-center p-6 text-center">
+          <p class="text-sm font-medium text-red-600">{{ errorMsg || '文件不存在或已过期' }}</p>
+          <button
+            v-if="!embedded"
+            type="button"
+            class="mt-4 rounded-lg bg-slate-900 px-4 py-2 text-xs font-medium text-white cursor-pointer"
+            @click="router.push('/')"
+          >
+            返回上传页
+          </button>
+        </div>
 
-      <Suspense v-else>
-        <component
-          :is="activeRenderer"
-          ref="rendererRef"
-          :meta="meta"
-          :single-page="useSinglePageExcelPdf"
-          :use-pdf-endpoint="meta.mode === 'office_pdf' || (meta.mode === 'excel' && excelAsPdf) || (meta.mode === 'docx' && (docxAsPdf || forcePdfFallback)) || (meta.mode === 'psd' && forcePdfFallback)"
-          :search-options="searchOptions"
-          :search-active="searchOpen || Boolean(searchOptions.query)"
-          @fallback-pdf="forcePdfFallback = true"
-          @fallback-code="htmlAsCode = true"
-          @search-status="(st: SearchStatus) => (searchStatus = st)"
-        />
-        <template #fallback>
-          <div class="h-full flex items-center justify-center text-sm text-slate-500">
-            正在按需加载渲染引擎...
-          </div>
-        </template>
-      </Suspense>
+        <Suspense v-else>
+          <component
+            :is="activeRenderer"
+            ref="rendererRef"
+            class="flex-1 min-h-0"
+            :meta="meta"
+            :single-page="useSinglePageExcelPdf"
+            :use-pdf-endpoint="meta.mode === 'office_pdf' || (meta.mode === 'excel' && excelAsPdf) || (meta.mode === 'docx' && (docxAsPdf || forcePdfFallback)) || (meta.mode === 'psd' && forcePdfFallback)"
+            :search-options="searchOptions"
+            :search-active="searchOpen || Boolean(searchOptions.query)"
+            @fallback-pdf="forcePdfFallback = true"
+            @fallback-code="htmlAsCode = true"
+            @search-status="(st: SearchStatus) => (searchStatus = st)"
+          />
+          <template #fallback>
+            <div class="h-full flex items-center justify-center text-sm text-slate-500">
+              正在按需加载渲染引擎...
+            </div>
+          </template>
+        </Suspense>
+      </div>
     </main>
 
     <WatermarkLayer v-if="meta?.watermark && !embedded" :text="meta.watermark" />

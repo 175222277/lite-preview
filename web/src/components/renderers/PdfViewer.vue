@@ -528,11 +528,26 @@ function handleViewerScrollEnd() {
   syncActiveThumbIntoView()
 }
 
+function scrollSlotToViewerTop(slot: HTMLElement) {
+  const container = viewerRef.value
+  if (!container) return
+  const slotRect = slot.getBoundingClientRect()
+  const cRect = container.getBoundingClientRect()
+  const targetTop = container.scrollTop + (slotRect.top - cRect.top) - 16
+  container.scrollTo({ top: Math.max(0, targetTop), behavior: 'auto' })
+}
+
 function syncActiveThumbIntoView() {
   if (!sidebarOpen.value || sidebarTab.value !== 'thumbs') return
   const card = thumbCardRefs.get(currentPage.value)
-  if (card) {
-    card.scrollIntoView({ block: 'nearest', behavior: 'auto' })
+  const container = thumbsScrollRef.value
+  if (!card || !container) return
+  const cardRect = card.getBoundingClientRect()
+  const cRect = container.getBoundingClientRect()
+  if (cardRect.top < cRect.top) {
+    container.scrollTo({ top: Math.max(0, container.scrollTop + (cardRect.top - cRect.top) - 8), behavior: 'auto' })
+  } else if (cardRect.bottom > cRect.bottom) {
+    container.scrollTo({ top: Math.max(0, container.scrollTop + (cardRect.bottom - cRect.bottom) + 8), behavior: 'auto' })
   }
 }
 
@@ -545,7 +560,7 @@ function jumpToPage(pageNum: number) {
   if (slot && viewerRef.value) {
     isProgrammaticScroll = true
     if (programmaticTimer != null) clearTimeout(programmaticTimer)
-    slot.scrollIntoView({ block: 'start', behavior: 'auto' })
+    scrollSlotToViewerTop(slot)
     programmaticTimer = window.setTimeout(() => {
       isProgrammaticScroll = false
     }, 250)
@@ -583,7 +598,7 @@ async function rerenderAllVisibleForScale() {
   if (slot) {
     isProgrammaticScroll = true
     if (programmaticTimer != null) clearTimeout(programmaticTimer)
-    slot.scrollIntoView({ block: 'start', behavior: 'auto' })
+    scrollSlotToViewerTop(slot)
     programmaticTimer = window.setTimeout(() => {
       isProgrammaticScroll = false
     }, 200)
@@ -1509,7 +1524,7 @@ onBeforeUnmount(async () => {
 </script>
 
 <template>
-  <div class="h-full flex flex-col min-h-0">
+  <div class="h-full flex-1 flex flex-col min-h-0 overflow-clip">
     <!-- Secondary PDF Toolbar -->
     <div class="h-11 shrink-0 bg-white border-b border-slate-200 px-3 flex items-center justify-between gap-2 text-xs z-10">
       <div class="flex items-center gap-1.5">
@@ -1583,7 +1598,7 @@ onBeforeUnmount(async () => {
     </div>
 
     <!-- Main Body: Collapsible Sidebar + Virtualized PDF Canvas Scroll Area -->
-    <div class="flex-1 min-h-0 flex overflow-hidden">
+    <div class="flex-1 min-h-0 flex overflow-clip">
       <!-- Left Sidebar: Outline + Thumbnails (kkFileView-style) -->
       <aside
         v-if="sidebarOpen && !loading && !errorMsg && !needPassword"
